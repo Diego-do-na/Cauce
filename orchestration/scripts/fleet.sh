@@ -35,7 +35,7 @@ AGENTS=("$@")
 source "$(dirname "${BASH_SOURCE[0]}")/_env.sh"   # sets MAIN_ROOT, CAUCE_HOME, CAUCE_EXTERNAL
 
 if [ -z "$BASE_OWNER" ]; then
-  BASE_OWNER="$(git -C "$MAIN_ROOT" config user.name || true)"
+  BASE_OWNER="$(default_owner)"
 fi
 if [ -z "$BASE_OWNER" ]; then
   echo "error: no owner given and \`git config user.name\` is empty. Run ./orchestration/scripts/setup.sh first." >&2
@@ -43,17 +43,15 @@ if [ -z "$BASE_OWNER" ]; then
 fi
 
 if [ "${#AGENTS[@]}" -eq 0 ]; then
-  # The real binary is `cursor-agent`, not `cursor` -- `which cursor`
-  # doesn't resolve even when Cursor CLI is installed and authenticated.
-  for candidate in claude cursor-agent muse copilot agy; do
-    if command -v "$candidate" >/dev/null 2>&1; then
-      AGENTS+=("$candidate")
-    fi
+  # The agents THIS machine runs: orchestration/local.yaml (`cauce init`),
+  # else every supported CLI found on PATH. Not everyone has every agent.
+  for candidate in $(enabled_agents); do
+    AGENTS+=("$candidate")
   done
 fi
 
 if [ "${#AGENTS[@]}" -eq 0 ]; then
-  echo "error: none of 'claude', 'cursor-agent', 'muse', 'copilot' or 'agy' found on PATH, and none given explicitly." >&2
+  echo "error: no agent enabled on this machine. Run 'cauce init' (or install claude / agy / copilot / cursor-agent)." >&2
   exit 1
 fi
 
@@ -96,25 +94,56 @@ for agent in "${AGENTS[@]}"; do
 done
 echo ""
 
-if [ "$(uname -s)" = "Darwin" ] && command -v osascript >/dev/null 2>&1; then
-  for agent in "${AGENTS[@]}"; do
-    WORKER_OWNER="${BASE_OWNER}-${agent}"
-    # No ".sh" suffix on the template: BSD mktemp (macOS) only substitutes
-    # a trailing run of X's -- anything after them (like ".sh") stops the
-    # substitution and it creates the literal, unrandomized filename
-    # instead, which then collides on every subsequent call.
-    LAUNCHER="$(mktemp /tmp/cauce-fleet-XXXXXX)"
-    # In external mode each new Terminal window must know the target repo.
-    TARGET_EXPORT=""
-    if [ "$CAUCE_EXTERNAL" = "1" ]; then
-      TARGET_EXPORT="export CAUCE_TARGET_REPO=$(printf '%q' "$CAUCE_TARGET_REPO")"$'\n'
-    fi
-    cat > "$LAUNCHER" <<EOF
+# make_launcher AGENT -> path of a tiny script that runs that agent's autopilot
+# (in external mode it carries CAUCE_TARGET_REPO along).
+make_launcher() {
+  local agent="$1" worker_owner="${BASE_OWNER}-$1" launcher target_export=""
+  # No ".sh" suffix: BSD mktemp only randomizes a trailing run of X's.
+  launcher="$(mktemp /tmp/cauce-fleet-XXXXXX)"
+  if [ "$CAUCE_EXTERNAL" = "1" ]; then
+    target_export="export CAUCE_TARGET_REPO=$(printf '%q' "$CAUCE_TARGET_REPO")"$'\n'
+  fi
+  cat > "$launcher" <<EOF
 #!/usr/bin/env bash
 cd "$MAIN_ROOT"
-${TARGET_EXPORT}exec "$CAUCE_HOME/scripts/autopilot.sh" "$WORKER_OWNER" "$agent"
+${target_export}exec "$CAUCE_HOME/scripts/autopilot.sh" "$worker_owner" "$agent"
 EOF
-    chmod +x "$LAUNCHER"
+  chmod +x "$launcher"
+  echo "$launcher"
+}
+
+# Where the loops run: CAUCE_FLEET_MODE=tmux|terminal|print. Default:
+# Terminal.app windows on macOS, a tmux session elsewhere when tmux exists.
+MODE="${CAUCE_FLEET_MODE:-}"
+if [ -z "$MODE" ]; then
+  if [ "$(uname -s)" = "Darwin" ] && command -v osascript >/dev/null 2>&1; then MODE=terminal
+  elif command -v tmux >/dev/null 2>&1; then MODE=tmux
+  else MODE=print; fi
+fi
+
+if [ "$MODE" = "tmux" ]; then
+  SESSION="cauce-$(basename "$MAIN_ROOT")"
+  tmux has-session -t "$SESSION" 2>/dev/null && { echo "tmux session $SESSION already exists: tmux attach -t $SESSION"; exit 0; }
+  FIRST=1
+  for agent in "${AGENTS[@]}"; do
+    L="$(make_launcher "$agent")"
+    if [ "$FIRST" = "1" ]; then
+      tmux new-session -d -s "$SESSION" -n "$agent" "$L"; FIRST=0
+    else
+      tmux new-window -t "$SESSION" -n "$agent" "$L"
+    fi
+    echo "tmux window '$agent' (owner ${BASE_OWNER}-${agent})"
+  done
+  echo ""
+  echo "Attach with:  tmux attach -t $SESSION   (Ctrl+b n / p to move between agents)"
+  [ -t 1 ] && [ -z "${TMUX:-}" ] && exec tmux attach -t "$SESSION"
+  exit 0
+fi
+
+if [ "$MODE" = "terminal" ]; then
+  for agent in "${AGENTS[@]}"; do
+    WORKER_OWNER="${BASE_OWNER}-${agent}"
+    LAUNCHER="$(make_launcher "$agent")"
     osascript -e "tell application \"Terminal\" to do script \"$LAUNCHER\"" >/dev/null
     echo "Opened a Terminal window for $agent (owner: $WORKER_OWNER)"
   done
@@ -122,7 +151,7 @@ EOF
   echo "Each window runs its own autopilot loop. Approve actions in each as usual;"
   echo "when a window's session ends, answer its [f]inish/[r]eopen/[q]uit prompt there."
 else
-  echo "Not on macOS (or osascript unavailable) — open one terminal per line below and run each yourself:"
+  echo "No Terminal.app or tmux here: open one terminal per line below and run each yourself:"
   echo ""
   for agent in "${AGENTS[@]}"; do
     WORKER_OWNER="${BASE_OWNER}-${agent}"

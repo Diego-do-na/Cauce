@@ -100,3 +100,85 @@ def test_full_cycle(target):
     run("finish_task.py", "--task-id", "T002", env=env)
     assert board(board_dir)["T002"]["status"] == "done"
     assert "merge: T002" in sh(["git", "log", "--oneline", "-3", "main"], repo).stdout
+
+
+FAKE_CLAUDE = """#!/usr/bin/env bash
+if [ "${1:-}" = "--help" ]; then echo "Usage: claude [options]  -p, --print  --continue  --model <m>"; exit 0; fi
+for a in "$@"; do if [ "$a" = "-p" ]; then echo "VERDICT: OK"; echo "card: use ping() from src/api"; exit 0; fi; done
+echo "interactive"
+"""
+
+
+def _machine(tmp_path, name, repo, extra_env):
+    """A second machine = its own copy of Cauce (own boards/, local.yaml, cache)."""
+    import shutil
+    home = tmp_path / name / "orchestration"
+    shutil.copytree(SCRIPTS.parent, home, ignore=shutil.ignore_patterns(
+        "boards", ".venv", "tests", "local.yaml", ".env", "__pycache__", "_mirror"))
+    local = tmp_path / name / "local.yaml"
+    local.write_text("owner: %s\nagents: [claude]\nhelper: claude\nreview: true\ndistill: true\nresume: true\n" % name)
+    env = dict(extra_env, CAUCE_LOCAL_FILE=str(local), XDG_CACHE_HOME=str(tmp_path / name / "cache"))
+    return home / "scripts", env
+
+
+def test_shared_board_two_machines_with_helper(target, tmp_path):
+    repo, env, _ = target
+    fakebin = tmp_path / "bin"
+    fakebin.mkdir()
+    (fakebin / "claude").write_text(FAKE_CLAUDE)
+    (fakebin / "claude").chmod(0o755)
+    base = dict(env, CAUCE_SHARED_BOARD="1", PATH=f"{fakebin}:{env['PATH']}")
+    a_scripts, a_env = _machine(tmp_path, "ana", repo, base)
+    # machine B works on its own clone of the same origin
+    origin = repo.parent / "origin.git"
+    repo_b = tmp_path / "b" / repo.name
+    repo_b.parent.mkdir()
+    sh(["git", "clone", "-q", str(origin), str(repo_b)], tmp_path)
+    for args in (["config", "user.email", "b@b"], ["config", "user.name", "B"]):
+        sh(["git", *args], repo_b)
+    b_scripts, b_env = _machine(tmp_path, "beto", repo_b, dict(base, CAUCE_TARGET_REPO=str(repo_b)))
+
+    def run_on(scripts, e, script, *args, ok=True):
+        r = sh([sys.executable, str(scripts / script), *args], scripts.parent, e)
+        if ok:
+            assert r.returncode == 0, r.stdout + r.stderr
+        return r
+
+    # A creates the team board and a task; B sees it through origin's cauce/board branch
+    run_on(a_scripts, a_env, "add_task.py", "--title", "API", "--description", "api", "--scope", "src/api/")
+    assert "cauce/board" in sh(["git", "ls-remote", "--heads", str(origin)], tmp_path).stdout
+    run_on(b_scripts, b_env, "add_task.py", "--title", "UI", "--description", "ui", "--scope", "web/",
+           "--depends-on", "T001")
+    status = run_on(a_scripts, a_env, "board_status.py").stdout
+    assert "0/2 done" in status and "team board" in status
+
+    # A claims T001 (B's claim of it would now be refused), works, leaves a lesson
+    run_on(a_scripts, a_env, "claim_task.py", "--owner", "ana-claude")
+    r = run_on(b_scripts, b_env, "claim_task.py", "--owner", "beto-claude", ok=False)
+    assert r.returncode != 0  # T002 waits on T001, nothing else is free
+    wt = repo.parent / f"{repo.name}-task-T001"
+    (wt / "src" / "api").mkdir(parents=True)
+    (wt / "src" / "api" / "__init__.py").write_text("def ping() -> str:\n    return 'pong'\n")
+    (wt / "web").mkdir()
+    (wt / "web" / "stray.ts").write_text("x")
+    sh(["git", "add", "-A"], wt)
+    sh(["git", "commit", "-qm", "feat: ping"], wt)
+    (wt / ".cauce-handoff.md").write_text("ping() in src/api\n## Lessons\n* always return str from ping\n")
+    summary = run_on(a_scripts, dict(a_env, CAUCE_NO_REVIEW="0"), "session.py", "summary", "T001", "--after-session").stdout
+    assert "OUTSIDE SCOPE (1): web/stray.ts" in summary and "VERDICT: OK" in summary and "1 lessons" in summary
+    strict = run_on(a_scripts, dict(a_env, CAUCE_SCOPE_STRICT="1"), "finish_task.py", "--task-id", "T001", ok=False)
+    assert strict.returncode != 0 and "outside its scope" in strict.stdout
+    sh(["git", "rm", "-q", "web/stray.ts"], wt)
+    sh(["git", "commit", "-qm", "drop stray"], wt)
+    out = run_on(a_scripts, a_env, "finish_task.py", "--task-id", "T001").stdout
+    assert "interface card" in out and "1 lesson(s)" in out
+
+    # B pulls the team board: claims T002 and its prompt carries A's card, lesson and code map
+    run_on(b_scripts, b_env, "claim_task.py", "--owner", "beto-claude")
+    prompt = run_on(b_scripts, b_env, "agent_cmd.py", "--agent", "claude", "--task", "T002", "--print").stdout
+    assert "card: use ping() from src/api" in prompt
+    assert "always return str from ping" in prompt
+    assert "def ping() -> str" in prompt
+    resumed = run_on(b_scripts, b_env, "agent_cmd.py", "--agent", "claude", "--task", "T002", "--print", "--resume")
+    assert "claude --continue" in resumed.stdout and "resuming previous session" in resumed.stderr
+    assert "Working rules" not in resumed.stdout  # resumed sessions only get the delta

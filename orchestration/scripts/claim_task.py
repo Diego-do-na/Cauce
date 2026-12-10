@@ -62,6 +62,23 @@ def _eligible_tasks(data: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _touched_files(data: dict[str, Any]) -> dict[str, list[str]]:
+    """Conflict prediction: for every claimed task with a worktree on this
+    machine, the files it has REALLY changed so far (committed or not), so
+    the router does not hand out a task that would collide with work that
+    strayed outside its declared scope. Best effort, never blocks a claim."""
+    out: dict[str, list[str]] = {}
+    try:
+        from session import git_facts  # noqa: PLC0415
+        for t in data.get("tasks", []):
+            if t.get("status") == "claimed" and task_worktree_path(t["id"]).is_dir():
+                f = git_facts(t)
+                out[t["id"]] = sorted(set(f["files"]) | set(f["uncommitted"]))
+    except Exception:  # noqa: BLE001
+        return {}
+    return out
+
+
 def pick_task(data: dict[str, Any], owner: str) -> dict[str, Any]:
     """The task this owner's agent should take next, chosen by router.py
     (critical path, agent strengths, cost fit, history; see its docstring).
@@ -71,7 +88,7 @@ def pick_task(data: dict[str, Any], owner: str) -> dict[str, Any]:
     nothing fits."""
     if not _eligible_tasks(data):
         raise CauceError("no eligible task: nothing is status=todo with all dependencies done")
-    ranked, blocked = rank_candidates(data, owner)
+    ranked, blocked = rank_candidates(data, owner, touched=_touched_files(data))
     if not ranked:
         raise CauceError(
             f"no eligible task for {owner!r}: every candidate is blocked: " + "; ".join(blocked)
@@ -153,11 +170,15 @@ def create_worktree(task_id: str) -> Path:
         run_git(["worktree", "add", str(worktree_path), branch])
         print(f"(resuming existing branch {branch} in a fresh worktree)")
         return worktree_path
-    args = ["worktree", "add", str(worktree_path), "-b", branch]
+    args = ["worktree", "add", "--no-track", str(worktree_path), "-b", branch]
     if EXTERNAL:
-        # The user's own checkout may be sitting on any branch: always start
-        # the task from the base branch (main), not from whatever HEAD is.
-        args.append(_default_base_branch())
+        # The user's own checkout may be sitting on any branch (and its local
+        # main may be behind): start from the freshest origin/<base>, so the
+        # task sees every dependency teammates already merged.
+        base = _default_base_branch()
+        run_git(["fetch", "--quiet", "origin", base], check=False)
+        fresh = run_git(["rev-parse", "--verify", "--quiet", f"origin/{base}"], check=False).returncode == 0
+        args.append(f"origin/{base}" if fresh else base)
     run_git(args)
     return worktree_path
 

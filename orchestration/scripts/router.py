@@ -370,10 +370,14 @@ def rank_candidates(
     owner: str,
     profiles: dict[str, Any] | None = None,
     ignore_claims: bool = False,
+    touched: dict[str, list[str]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Returns (ranked, blocked). ranked entries: {task, score, reasons, tier,
     kind}, best first. blocked: human readable reasons for skipped tasks.
-    ignore_claims=True skips the scope conflict check (dashboard preview)."""
+    ignore_claims=True skips the scope conflict check (dashboard preview).
+    touched: claimed task id -> files its worktree REALLY changed so far
+    (conflict prediction): a candidate that would collide with those is
+    skipped too, even when the declared scopes looked disjoint."""
     profiles = profiles or load_profiles()
     by_id = _by_id(data)
     agent = agent_of(owner)
@@ -394,6 +398,11 @@ def rank_candidates(
             clash = next((c for c in claimed if scopes_overlap(task.get("scope") or [], c.get("scope") or [])), None)
             if clash is not None:
                 blocked.append(f"{task['id']} (scope overlaps claimed {clash['id']})")
+                continue
+            real = next((c for c in claimed
+                         if scopes_overlap(task.get("scope") or [], (touched or {}).get(c["id"], []))), None)
+            if real is not None:
+                blocked.append(f"{task['id']} (claimed {real['id']} is really editing files in its scope)")
                 continue
         if fifo:
             score, reasons = -float(pos), ["fifo mode: file order"]
@@ -488,7 +497,8 @@ def _cli() -> None:  # pragma: no cover - thin wrapper, exercised by hand
     profiles = load_profiles()
     dotenv = read_dotenv()
     if args.cmd == "preview":
-        agents = args.agents or [a for a in profiles["agents"] if shutil.which(a)] or list(profiles["agents"])
+        from local_config import enabled_agents  # noqa: PLC0415
+        agents = args.agents or enabled_agents() or [a for a in profiles["agents"] if shutil.which(a)] or list(profiles["agents"])
         print(f"router mode: {router_mode()}")
         for agent in agents:
             ranked, blocked = rank_candidates(data, f"{args.owner}-{agent}", profiles)

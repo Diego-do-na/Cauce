@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# cauce — one command for everything. Run from anywhere:
+#
+#   ./orchestration/cauce <command> [args]
+#   cauce <command> [args]          (after `cauce install`, which links it into ~/.local/bin)
+#
+# Setup
+#   init                      ask which agents this machine has, helper, target repo, shared board
+#   install                   link this script as `cauce` in ~/.local/bin
+#   doctor                    pre flight check
+# Work
+#   work [agent]              claim the best task for that agent and launch it (default: first enabled agent)
+#   auto [agent]              autopilot loop for one agent
+#   fleet                     one autopilot per enabled agent (tmux on Linux, Terminal windows on macOS)
+#   finish <id>               tests, merge, handoff, done
+#   dash [port]               dashboard (default 8000)
+# Board
+#   status                    board summary + what each agent would take next
+#   add ...                   add_task.py flags (--title --description --scope ...)
+#   plan <spec.md> [--apply]  draft a whole board from a spec with the helper agent
+#   validate                  board sanity check
+#   escalate|release <id>     stronger model next time | give it to another agent (work kept)
+#   note <id> "text"          human note on a task's handoff
+#   remember "text" [--path p] [--kind k]   add a lesson to the shared project memory
+#   memory | forget <M###>    list project memory | drop one entry
+#   caps                      what each installed agent CLI supports (resume, headless)
+# Sessions
+#   summary <id>              what happened in the task's session (any agent)
+#   review <id>               AI review of the task's diff vs its description
+#   checkpoint <id>           save a checkpoint so the next session starts fresh from it
+#   tokens                    token usage per task / agent
+#   explain <id>              kind, tier, model per agent for a task
+set -euo pipefail
+
+SELF="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)"
+ORCH="$SELF"
+S="$ORCH/scripts"
+
+py() {
+  ( cd "$ORCH" && { [ -d .venv ] && source .venv/bin/activate; true; } && python "$@" )
+}
+first_agent() {
+  local a
+  a="$(py scripts/local_config.py agents | awk '{print $1}')"
+  echo "${a:-claude}"
+}
+
+CMD="${1:-help}"
+[ "$#" -gt 0 ] && shift
+
+case "$CMD" in
+  init)      exec "$S/setup.sh" --wizard "$@" ;;
+  install)
+    mkdir -p "$HOME/.local/bin"
+    ln -sf "$ORCH/cauce" "$HOME/.local/bin/cauce"
+    echo "linked $HOME/.local/bin/cauce -> $ORCH/cauce"
+    case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "add to your shell profile:  export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
+    ;;
+  doctor)    exec "$S/doctor.sh" "$@" ;;
+  work)      exec "$S/work.sh" "" "${1:-$(first_agent)}" ;;
+  auto|autopilot) exec "$S/autopilot.sh" "" "${1:-$(first_agent)}" ;;
+  fleet)     exec "$S/fleet.sh" "$@" ;;
+  finish)    exec "$S/finish.sh" "$@" ;;
+  dash|dashboard) PORT="${1:-${PORT:-8000}}" exec "$S/dashboard.sh" ;;
+  status)    py scripts/validate_board.py --quiet && py scripts/board_status.py ;;
+  add)       py scripts/add_task.py "$@" ;;
+  plan)      py scripts/plan.py "$@" ;;
+  validate)  py scripts/validate_board.py "$@" ;;
+  escalate|release|note) py scripts/task_event.py "$CMD" "$@" ;;
+  remember|memory|forget) py scripts/memory.py "$CMD" "$@" ;;
+  caps)      py scripts/agent_caps.py ;;
+  summary)   py scripts/session.py summary "$@" ;;
+  review)    py scripts/session.py review "$@" ;;
+  checkpoint) py scripts/session.py checkpoint "$@" ;;
+  tokens)    py scripts/session.py tokens "$@" ;;
+  explain)   py scripts/router.py explain "$@" ;;
+  preview)   py scripts/router.py preview "$@" ;;
+  help|-h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) echo "unknown command: $CMD (try: cauce help)" >&2; exit 1 ;;
+esac

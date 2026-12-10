@@ -41,7 +41,7 @@ if [ -d ".venv" ]; then
 fi
 
 if [ -z "$OWNER" ]; then
-  OWNER="$(git -C "$MAIN_ROOT" config user.name || true)"
+  OWNER="$(default_owner)"
 fi
 if [ -z "$OWNER" ]; then
   echo "error: no owner given and \`git config user.name\` is empty. Run ./orchestration/scripts/setup.sh first, or pass a name: ./orchestration/scripts/work.sh <name>" >&2

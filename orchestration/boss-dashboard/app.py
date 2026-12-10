@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -41,6 +41,8 @@ GIT_ROOT = ORCH_ROOT.parent         # the actual product repo root
 sys.path.insert(0, str(ORCH_ROOT / "scripts"))
 
 from common import (  # noqa: E402
+    SHARED,
+    sync_board,
     EXTERNAL,
     REPO_ROOT,
     CauceError,
@@ -150,6 +152,31 @@ def _recent_commits(branch: str, limit: int = 5) -> list[dict[str, str]]:
     return []
 
 
+_last_sync = 0.0
+
+
+def _live_tokens(task: dict[str, Any]) -> int | None:
+    """Tokens spent so far on a claimed task (Claude Code transcripts only)."""
+    try:
+        from session import claude_usage  # noqa: PLC0415
+        u = claude_usage(task)
+    except Exception:  # noqa: BLE001
+        return None
+    return (u["input"] + u["output"]) if u else None
+
+
+def _sync_shared() -> None:
+    global _last_sync
+    import time
+    if time.monotonic() - _last_sync < 4:
+        return
+    _last_sync = time.monotonic()
+    try:
+        sync_board()
+    except CauceError:
+        pass  # show the last known board rather than an error page
+
+
 def _minutes_since(iso: Any) -> float | None:
     from datetime import datetime, timezone
     try:
@@ -193,10 +220,12 @@ def _insights(data: dict[str, Any]) -> dict[str, Any]:
             "attempts": int(t.get("attempts") or 0),
             "scope": t.get("scope") or [],
             "unlocks": unlocks.get(t["id"], 0),
+            "tokens": _live_tokens(t),
         })
 
+    from local_config import enabled_agents  # noqa: PLC0415
     installed = [a for a in profiles["agents"] if shutil.which(a)]
-    agents = installed or list(profiles["agents"])
+    agents = enabled_agents() or installed or list(profiles["agents"])
     busy = {lane["agent"] for lane in lanes}
     next_up = []
     for agent in agents:
@@ -224,8 +253,11 @@ def _insights(data: dict[str, Any]) -> dict[str, Any]:
     per_agent: dict[str, dict[str, Any]] = {}
     for t in done:
         agent = t.get("agent") or router.agent_of(t.get("owner")) or "human"
-        row = per_agent.setdefault(agent, {"agent": agent, "done": 0, "minutes": []})
+        row = per_agent.setdefault(agent, {"agent": agent, "done": 0, "minutes": [], "tokens": 0, "cache_read": 0})
         row["done"] += 1
+        tok = t.get("tokens") or {}
+        row["tokens"] += int(tok.get("input", 0)) + int(tok.get("output", 0))
+        row["cache_read"] += int(tok.get("cache_read", 0))
         mins = router._minutes(t)
         if mins:
             row["minutes"].append(mins)
@@ -258,6 +290,8 @@ def _insights(data: dict[str, Any]) -> dict[str, Any]:
 def get_state() -> JSONResponse:
     try:
         if EXTERNAL:
+            if SHARED:
+                _sync_shared()  # team board: pull the cauce/board branch (throttled)
             data = load_tasks()  # the local board file, re-read on every poll
         else:
             _refresh_mirror()
@@ -308,6 +342,7 @@ def get_state() -> JSONResponse:
     return JSONResponse(
         {
             "target": REPO_ROOT.name if EXTERNAL else None,
+            "shared_board": SHARED,
             "percent_complete": percent_complete,
             "total": total,
             "done_count": done_count,
@@ -343,6 +378,61 @@ def get_task(task_id: str) -> JSONResponse:
         "commits": _recent_commits(branch, limit=8) if branch and task.get("status") != "done" else [],
         "prompt": build_prompt(task, data) if task.get("status") != "done" else "",
     })
+
+
+@app.get("/api/actions")
+def actions_enabled() -> JSONResponse:
+    return JSONResponse({"enabled": bool(os.environ.get("CAUCE_DASHBOARD_TOKEN", "").strip())})
+
+
+@app.post("/api/action")
+async def do_action(request: Request) -> JSONResponse:
+    """Write actions from the dashboard: release / escalate / note / remember /
+    checkpoint. Off unless CAUCE_DASHBOARD_TOKEN is set (orchestration/.env);
+    every request must carry it in X-Cauce-Token. Same code paths as the CLI."""
+    import hmac
+
+    expected = os.environ.get("CAUCE_DASHBOARD_TOKEN", "").strip()
+    if not expected:
+        return JSONResponse(status_code=403, content={"error": "actions are off: set CAUCE_DASHBOARD_TOKEN in orchestration/.env"})
+    if not hmac.compare_digest(request.headers.get("x-cauce-token", ""), expected):
+        return JSONResponse(status_code=401, content={"error": "wrong token"})
+    body = await request.json()
+    action = body.get("action")
+    task_id = str(body.get("task_id") or "")
+    text = str(body.get("text") or "").strip()
+    try:
+        from common import assert_main_checkout, now_iso, push_tasks_with_retry  # noqa: PLC0415
+        import task_event  # noqa: PLC0415
+        assert_main_checkout()
+        if action == "release":
+            task_event.release(task_id)
+        elif action == "escalate":
+            task_event.record_failure(task_id, text or "escalated from the dashboard")
+        elif action == "note":
+            if not text:
+                raise CauceError("note text is empty")
+            task_event.add_note(task_id, text)
+        elif action == "remember":
+            if not text:
+                raise CauceError("memory text is empty")
+            from memory import add_entry  # noqa: PLC0415
+            push_tasks_with_retry(lambda d: (add_entry(d, text, [], [], "human", now_iso()), d)[1],
+                                  commit_message="chore(memory): remember (dashboard)")
+        elif action == "checkpoint":
+            import session  # noqa: PLC0415
+            data = load_tasks()
+            task = next((t for t in data.get("tasks", []) if t.get("id") == task_id), None)
+            if task is None:
+                raise CauceError(f"no task {task_id}")
+            session.save_checkpoint(task_id, session.build_checkpoint(task))
+        else:
+            raise CauceError(f"unknown action {action!r}")
+    except CauceError as exc:
+        return JSONResponse(status_code=400, content={"error": str(exc)})
+    global _last_sync
+    _last_sync = 0.0
+    return JSONResponse({"ok": True})
 
 
 @app.get("/")

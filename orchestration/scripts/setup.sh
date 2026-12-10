@@ -6,6 +6,9 @@
 #   ./orchestration/scripts/setup.sh
 set -euo pipefail
 
+WIZARD=0
+[ "${1:-}" = "--wizard" ] && { WIZARD=1; shift; }
+
 # This script lives at <repo>/orchestration/scripts/setup.sh — everything
 # Cauce-only (venv, deps, task board) is kept self-contained under
 # orchestration/, out of the way of api/, ml/, console/ etc.
@@ -22,6 +25,12 @@ source .venv/bin/activate
 pip install -q --upgrade pip
 pip install -q -r requirements.txt
 
+# Which agents this machine runs, helper agent, target repo, shared board:
+# asked once (cauce init re-runs it any time). Skipped when not interactive.
+if [ "$WIZARD" = "1" ] || { [ ! -f local.yaml ] && [ -t 0 ]; }; then
+  python scripts/init_wizard.py "$@"
+fi
+
 NAME="$(git config user.name || true)"
 if [ -z "$NAME" ]; then
   read -r -p "Your name (used as the Cauce task owner, e.g. Paul/Nestor/Diego): " NAME
@@ -32,7 +41,7 @@ echo ""
 echo "Setup complete for '$NAME'."
 echo ""
 echo "Next steps:"
-echo "  ./orchestration/scripts/work.sh                # claim the next task and launch Claude Code"
-echo "  ./orchestration/scripts/work.sh '' cursor-agent  # ...or launch Cursor instead"
-echo "  ./orchestration/scripts/finish.sh <task-id>    # mark a task done once its worktree's work is pushed"
-echo "  ./orchestration/scripts/dashboard.sh           # (one person only) run the shared board monitor"
+echo "  ./orchestration/cauce install   # optional: use 'cauce' from anywhere"
+echo "  cauce doctor                    # check everything"
+echo "  cauce fleet                     # one autopilot per enabled agent"
+echo "  cauce dash                      # live dashboard"

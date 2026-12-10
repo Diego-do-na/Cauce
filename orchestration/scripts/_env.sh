@@ -72,3 +72,21 @@ prepare_agent_env() {
       ;;
   esac
 }
+
+# cauce_py ARGS... -> run python with Cauce's venv if it has one.
+cauce_py() {
+  if [ -x "$CAUCE_HOME/.venv/bin/python" ]; then "$CAUCE_HOME/.venv/bin/python" "$@"; else python3 "$@"; fi
+}
+
+# default_owner -> local.yaml owner, else git user.name, else empty.
+default_owner() {
+  local o=""
+  o="$(cd "$CAUCE_HOME" && cauce_py scripts/local_config.py get owner 2>/dev/null || true)"
+  [ -z "$o" ] && o="$(git -C "$MAIN_ROOT" config user.name 2>/dev/null || true)"
+  echo "$o"
+}
+
+# enabled_agents -> the agent CLIs this machine runs (local.yaml, else installed ones).
+enabled_agents() {
+  (cd "$CAUCE_HOME" && cauce_py scripts/local_config.py agents 2>/dev/null) || true
+}

@@ -126,6 +126,8 @@
   .drawer ul { margin: 0; padding-left: 18px; }
   .drawer pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: var(--font-mono); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; color: var(--text-dim); max-height: 360px; overflow: auto; margin: 0; }
   .drawer .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .btn { background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px 10px; font-size: 12.5px; cursor: pointer; }
+  .btn:hover { border-color: var(--accent); color: var(--accent-strong); }
   .link { color: var(--accent-strong); cursor: pointer; font-family: var(--font-mono); }
 
   @keyframes cauce-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
@@ -205,6 +207,12 @@
     if (m < 60) return `${Math.round(m)}m`;
     return `${Math.floor(m / 60)}h ${Math.round(m % 60)}m`;
   }
+  function fmtTok(n) {
+    if (n == null) return "";
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (n >= 1e3) return Math.round(n / 1e3) + "k";
+    return String(n);
+  }
   function matches(t) {
     const q = $("search").value.trim().toLowerCase();
     if (!q) return true;
@@ -256,7 +264,7 @@
               ${l.attempts ? `<span class="pill warn">attempt ${l.attempts + 1}</span>` : ""}
               ${l.unlocks ? `<span class="pill unlock">unlocks ${l.unlocks}</span>` : ""}
             </div>
-            <div class="agent-why">last commit <b>${esc(l.last_commit || "none yet")}</b> · owner ${esc(l.owner)}</div>
+            <div class="agent-why">last commit <b>${esc(l.last_commit || "none yet")}</b>${l.tokens != null ? ` · <b>${fmtTok(l.tokens)}</b> tokens` : ""} · ${esc(l.owner)}</div>
           </div>`;
         }).join("");
       }
@@ -279,8 +287,8 @@
 
   function renderStats(data) {
     const rows = ((data.stats || {}).per_agent || []);
-    $("agent-stats").innerHTML = rows.length ? `<table><tr><th>Agent</th><th>Done</th><th>Avg time</th></tr>${
-      rows.map(r => `<tr><td class="mono">${esc(r.agent)}</td><td>${r.done}</td><td>${r.avg_min != null ? mins(r.avg_min) : "n/a"}</td></tr>`).join("")
+    $("agent-stats").innerHTML = rows.length ? `<table><tr><th>Agent</th><th>Done</th><th>Avg time</th><th>Tokens</th><th>Cache hit</th></tr>${
+      rows.map(r => `<tr><td class="mono">${esc(r.agent)}</td><td>${r.done}</td><td>${r.avg_min != null ? mins(r.avg_min) : "n/a"}</td><td>${r.tokens ? fmtTok(r.tokens) : "n/a"}</td><td>${r.tokens ? Math.round(100 * r.cache_read / Math.max(1, r.cache_read + r.tokens)) + "%" : "n/a"}</td></tr>`).join("")
     }</table>` : `<div class="empty-hint">Nothing finished yet.</div>`;
     const act = data.activity || [];
     $("activity-list").innerHTML = act.length ? act.map(a => `<div class="activity-row">
@@ -370,6 +378,11 @@
           ${(h.commits || []).length ? `<ul>${h.commits.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
           ${h.notes ? `<pre>${esc(h.notes)}</pre>` : ""}` : ""}
         ${(d.commits || []).length ? `<h4>Commits on ${esc(t.branch)}</h4><ul>${d.commits.map(c => `<li><span class="mono-dim">${esc(c.hash)}</span> ${esc(c.message)} <span class="faint">${esc(c.when)}</span></li>`).join("")}</ul>` : ""}
+        ${actionsEnabled && t.status !== "done" ? `<h4>Actions</h4><div class="row">
+          ${t.status === "claimed" ? `<button class="btn" data-act="release" data-task="${esc(t.id)}">Release to another agent</button>
+          <button class="btn" data-act="escalate" data-task="${esc(t.id)}">Escalate model</button>
+          <button class="btn" data-act="checkpoint" data-task="${esc(t.id)}">Checkpoint</button>` : ""}
+          <button class="btn" data-act="note" data-task="${esc(t.id)}">Add note</button></div>` : ""}
         ${d.prompt ? `<h4>Prompt the agent gets</h4><pre>${esc(d.prompt)}</pre>` : ""}`;
     } catch (err) {
       $("drawer-body").innerHTML = `<div class="error-banner show">${esc(err.message)}</div>`;
@@ -377,7 +390,32 @@
   }
   function closeDrawer() { $("drawer").classList.remove("open"); $("scrim").classList.remove("open"); }
 
+  let actionsEnabled = false;
+  fetch("/api/actions").then(r => r.json()).then(d => { actionsEnabled = !!d.enabled; }).catch(() => {});
+  function getToken() {
+    let tok = "";
+    try { tok = localStorage.getItem("cauce-token") || ""; } catch (e) {}
+    if (!tok) {
+      tok = window.prompt("Dashboard token (CAUCE_DASHBOARD_TOKEN)") || "";
+      try { if (tok) localStorage.setItem("cauce-token", tok); } catch (e) {}
+    }
+    return tok;
+  }
+  async function act(action, taskId) {
+    let text = "";
+    if (action === "note") { text = window.prompt("Note for " + taskId) || ""; if (!text) return; }
+    const res = await fetch("/api/action", { method: "POST",
+      headers: { "Content-Type": "application/json", "X-Cauce-Token": getToken() },
+      body: JSON.stringify({ action, task_id: taskId, text }) });
+    const d = await res.json().catch(() => ({}));
+    if (res.status === 401) { try { localStorage.removeItem("cauce-token"); } catch (e) {} }
+    if (!res.ok) { showError(d.error || "action failed"); return; }
+    showError(null); lastSnapshot = null; refresh(); openTask(taskId);
+  }
+
   document.addEventListener("click", e => {
+    const b = e.target.closest("[data-act]");
+    if (b) { act(b.dataset.act, b.dataset.task); return; }
     const el = e.target.closest("[data-id]");
     if (el) openTask(el.dataset.id);
   });

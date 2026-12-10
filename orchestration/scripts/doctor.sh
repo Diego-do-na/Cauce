@@ -64,16 +64,41 @@ else
     warn "uncommitted tracked changes in $MAIN_ROOT (claims pull and commit tasks.yaml here)"
   fi
 fi
+SHARED_FLAG="${CAUCE_SHARED_BOARD:-$(dotenv_get CAUCE_SHARED_BOARD)}"
+if [ "$CAUCE_EXTERNAL" = "1" ] && [ "$SHARED_FLAG" = "1" ]; then
+  if git -C "$MAIN_ROOT" ls-remote --exit-code --heads origin cauce/board >/dev/null 2>&1; then
+    ok "team board: origin has cauce/board (everyone with CAUCE_SHARED_BOARD=1 shares it)"
+  else
+    warn "team board enabled but origin has no cauce/board yet: the first claim/add creates it"
+  fi
+elif [ "$CAUCE_EXTERNAL" = "1" ]; then
+  warn "board is local to this machine (CAUCE_SHARED_BOARD=1 to share it with your team)"
+fi
+TOKEN="${CAUCE_DASHBOARD_TOKEN:-$(dotenv_get CAUCE_DASHBOARD_TOKEN)}"
+[ -n "$TOKEN" ] && ok "dashboard actions on (CAUCE_DASHBOARD_TOKEN set)" || warn "dashboard is read only (set CAUCE_DASHBOARD_TOKEN for its action buttons)"
 STALE="$(git -C "$MAIN_ROOT" worktree list --porcelain | grep -c '^worktree .*task-' || true)"
 [ "$STALE" -gt 0 ] && warn "$STALE task worktree(s) still exist (claimed or left over)" || ok "no leftover task worktrees"
 
 echo ""
 echo "Agents"
+ENABLED=" $(enabled_agents) "
+[ -f "${CAUCE_LOCAL_FILE:-local.yaml}" ] && ok "local.yaml found (cauce init)" || warn "no local.yaml: using every installed agent (run 'cauce init' to choose)"
 FOUND=0
-for a in claude cursor-agent muse copilot agy; do
-  if command -v "$a" >/dev/null 2>&1; then ok "$a on PATH"; FOUND=1; else warn "$a not installed (skipped by fleet.sh)"; fi
+for a in claude agy copilot cursor-agent muse; do
+  if ! command -v "$a" >/dev/null 2>&1; then
+    case "$ENABLED" in *" $a "*) bad "$a is enabled in local.yaml but not installed" ;; *) warn "$a not installed (skipped)" ;; esac
+    continue
+  fi
+  case "$ENABLED" in
+    *" $a "*) FOUND=1
+      RES="$(python scripts/agent_caps.py resume "$a" 2>/dev/null || true)"
+      ok "$a enabled${RES:+ (session resume: $RES)}" ;;
+    *) warn "$a installed but disabled on this machine" ;;
+  esac
 done
-[ "$FOUND" = "1" ] || bad "no agent CLI installed"
+[ "$FOUND" = "1" ] || bad "no agent enabled on this machine (cauce init)"
+HELPER="$(python scripts/local_config.py helper 2>/dev/null || true)"
+[ -n "$HELPER" ] && ok "helper agent for headless jobs: $HELPER" || warn "no helper agent: review, handoff cards, plan and AI checkpoints are off"
 if python -c 'import sys; sys.path.insert(0,"scripts"); import router; p=router.load_profiles(); sys.exit(0 if p["agents"] else 1)' 2>/dev/null; then
   ok "agents.yaml loaded (router mode: ${CAUCE_ROUTER:-router})"
 else
@@ -86,11 +111,11 @@ if python scripts/validate_board.py; then :; else FAIL=1; fi
 
 echo ""
 echo "Router preview"
-python scripts/router.py preview --owner "${NAME:-you}" || warn "router preview failed"
+python scripts/router.py preview --owner "$(default_owner)" || warn "router preview failed"
 
 echo ""
 if [ "$FAIL" = "0" ]; then
-  echo "All good. Start with: ./orchestration/scripts/fleet.sh   (and ./orchestration/scripts/dashboard.sh)"
+  echo "All good. Start with: cauce fleet   (and cauce dash)"
 else
   echo "Fix the FAIL lines above before starting."
 fi

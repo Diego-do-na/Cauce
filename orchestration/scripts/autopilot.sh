@@ -48,7 +48,7 @@ if [ -d ".venv" ]; then
 fi
 
 if [ -z "$OWNER" ]; then
-  OWNER="$(git -C "$MAIN_ROOT" config user.name || true)"
+  OWNER="$(default_owner)"
 fi
 if [ -z "$OWNER" ]; then
   echo "error: no owner given and \`git config user.name\` is empty. Run ./orchestration/scripts/setup.sh first, or pass a name: ./orchestration/scripts/autopilot.sh <name>" >&2
@@ -114,6 +114,7 @@ while true; do
     TASK_ID="$(echo "$IN_FLIGHT" | sed -n '1p')"
     WORKTREE="$(TASK_ID_ENV="$TASK_ID" python3 -c 'import os, sys; sys.path.insert(0, os.environ.get("CAUCE_SCRIPTS_DIR", "scripts")); from common import task_worktree_path; print(task_worktree_path(os.environ["TASK_ID_ENV"]))')"
     echo "Resuming your already-claimed task $TASK_ID at $WORKTREE"
+    RESUME_ARG="--resume"
   else
     echo "Looking for the next eligible task for '$OWNER'..."
     if ! OUTPUT="$(python scripts/claim_task.py --owner "$OWNER" 2>&1)"; then
@@ -125,6 +126,7 @@ while true; do
     fi
     echo "$OUTPUT"
     TASK_ID="$(echo "$OUTPUT" | sed -n 's/^Claimed \([A-Za-z0-9_-]*\):.*/\1/p')"
+    RESUME_ARG=""
     WORKTREE="$(echo "$OUTPUT" | sed -n 's/^ *worktree: *//p')"
   fi
 
@@ -142,7 +144,7 @@ while true; do
     for _try in 1 2 3 4 5; do
       AGENT_ARGS=()
       while IFS= read -r -d '' a; do AGENT_ARGS+=("$a"); done \
-        < <(python scripts/agent_cmd.py --agent "$AGENT" --task "$TASK_ID" 2>"/tmp/cauce-cmd-$TASK_ID.err" || true)
+        < <(python scripts/agent_cmd.py --agent "$AGENT" --task "$TASK_ID" $RESUME_ARG 2>"/tmp/cauce-cmd-$TASK_ID.err" || true)
       [ "${#AGENT_ARGS[@]}" -gt 0 ] && break
       sleep $((_try * 3))
     done
@@ -181,12 +183,15 @@ while true; do
     echo "------------------------------------------------------------------"
     echo " ${AGENT_ARGS[0]} session for $TASK_ID ended. Session summary:"
     echo ""
-    python scripts/task_log.py "$TASK_ID" 2>&1 | sed 's/^/  /' || true
+    python scripts/session.py summary "$TASK_ID" --after-session 2>&1 | sed 's/^/  /' || true
     echo ""
     echo " Before finishing: does the above stay inside this task's declared scope?"
     echo "   cd $WORKTREE && git status && git diff --stat"
     echo "------------------------------------------------------------------"
-    read -r -p "[f]inish & push, [r]eopen, [e]scalate (reopen with a stronger model), [l]et go (release to another agent), [q]uit: " CHOICE
+    echo " [f]inish & push   [r]eopen (same session)   [e]scalate (stronger model)"
+    echo " [c]heckpoint & relay (fresh session from a summary, frees the context window)"
+    echo " [l]et go (release to another agent)   [q]uit"
+    read -r -p "> " CHOICE
 
     case "$CHOICE" in
       f|F)
@@ -195,14 +200,23 @@ while true; do
         else
           echo "finish_task.py reported a problem (see above): $TASK_ID is left claimed, not finished."
           echo "The failure was recorded: the relaunch gets the failure output and a stronger tier."
+          RESUME_ARG="--resume"
         fi
         break
         ;;
       r|R)
+        RESUME_ARG="--resume"
         continue
         ;;
       e|E)
         python scripts/task_event.py escalate "$TASK_ID" || true
+        RESUME_ARG="--resume"
+        continue
+        ;;
+      c|C)
+        if python scripts/session.py checkpoint "$TASK_ID"; then
+          RESUME_ARG=""   # fresh session, seeded with the checkpoint
+        fi
         continue
         ;;
       l|L)
@@ -216,7 +230,7 @@ while true; do
         exit 0
         ;;
       *)
-        echo "please answer f, r, e, l or q"
+        echo "please answer f, r, e, c, l or q"
         ;;
     esac
   done

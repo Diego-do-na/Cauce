@@ -33,6 +33,59 @@ pull or a git push. The two dashboards are just local read/write views
 into that same tasks.yaml.
 ```
 
+## Cauce v2.1: one command, per machine agents, a team board, and a lean context window
+
+```bash
+./orchestration/cauce install     # once: `cauce` everywhere
+cauce init                        # which agents THIS machine has (claude, agy, copilot, cursor-agent, muse),
+                                  # helper agent, review/cards/resume, target repo, team board
+cauce doctor                      # everything green before starting
+cauce fleet                       # one autopilot per enabled agent (Terminal on macOS, tmux elsewhere)
+cauce dash                        # dashboard
+cauce status | plan SPEC.md | summary T014 | review T014 | checkpoint T014 | tokens | remember "..."
+```
+
+**Not everyone has every agent.** `cauce init` writes `orchestration/local.yaml`
+(gitignored, one per machine): the agents this machine runs, the helper agent
+for headless jobs, and switches. `fleet`, `work`, `doctor`, `status` and the
+dashboard only use those agents. Without local.yaml, every installed CLI is used.
+
+**Team board.** With `CAUCE_SHARED_BOARD=1` (asked by `cauce init`) the board
+of an external target lives on a branch `cauce/board` of the target repo's own
+remote, so every teammate's Cauce sees the same tasks, claims, handoffs and
+memory. Product branches never see it. The first machine creates it.
+
+**Context window.**
+1. Prompt order is cache friendly: identical rules first, then project memory,
+   code map, handoffs, parallel work, and the task last.
+2. Project memory (`cauce memory`): lessons agents write in the `## Lessons`
+   section of their handoff, plus `cauce remember`. Each task only gets the
+   lessons that touch its paths, its kind or its dependencies.
+3. Code map (`context_pack.py`): signatures of what dependencies built and of
+   the files in scope, from ast/regex, no model call. Agents stop exploring blind.
+4. Interface cards: with `distill: true`, the helper turns each handoff into a
+   short card that dependents read instead of raw notes.
+5. Session resume: relaunching a task reopens the agent's own previous session
+   (`--continue`, detected from each CLI's `--help`, see `cauce caps`) and sends
+   only the delta (failure output), not the whole prompt again.
+6. Relay: autopilot `[c]heckpoint` summarizes the session and starts a fresh one
+   from the checkpoint, freeing a saturated window.
+7. Token ledger: Claude Code token usage per task and agent, with cache hit rate
+   (`cauce tokens`, dashboard).
+
+**Safety nets.** Every session summary (any agent, git based) flags files
+changed outside the task's scope; `CAUCE_SCOPE_STRICT=1` makes finish refuse
+them. With `review: true` the helper reviews the diff against the task before
+you answer the autopilot prompt. The router also skips tasks that would collide
+with files a running agent is REALLY editing, not only its declared scope.
+
+**Planner.** `cauce plan SPEC.md` drafts a whole board with the helper agent,
+validates it and prints it; `--apply` adds it.
+
+**Dashboard actions.** Set `CAUCE_DASHBOARD_TOKEN` in `orchestration/.env` and
+the task panel gets release, escalate, checkpoint and note buttons (token asked
+once per browser).
+
 ## Cauce v2: a router with judgment, and agents that hand off to each other
 
 Before a hackathon, run one command:
@@ -326,9 +379,16 @@ orchestration/                everything Cauce — self-contained, never product
     router.py                 which task each agent takes, and with which model
     prompt.py / agent_cmd.py  the agent's initial prompt (handoffs, parallel work) and launch command
     task_event.py             escalate / release / note a task without hand edits
+    local_config.py / init_wizard.py   per machine agents and switches (cauce init)
+    agent_caps.py             resume / headless flags read from each CLI's --help
+    memory.py / context_pack.py        project memory and code map for prompts
+    session.py / headless.py  summary, review, checkpoint, tokens; helper agent calls
+    plan.py / board_status.py cauce plan / cauce status
     validate_board.py         board sanity check (fleet.sh runs it first)
     check_merge.py / notify_discord.py / task_log.py / locked_git.py / common.py
+  cauce                       the one command (cauce help)
   agents.yaml                 agent profiles for the router: strengths, cost, model per tier
+  local.yaml                  this machine's agents and switches (gitignored, cauce init)
   tests/                      pytest suite (CI runs it)
   boss-dashboard/             read-only monitor (FastAPI, port 8000)
   model-requester/            write-only task intake (FastAPI, port 8001)

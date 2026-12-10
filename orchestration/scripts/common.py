@@ -116,6 +116,20 @@ else:
     TASKS_FILE = ORCHESTRATION_ROOT / "tasks.yaml"
 DISCORD_MAP_FILE = ORCHESTRATION_ROOT / "discord_map.yaml"
 
+# SHARED BOARD (external mode + CAUCE_SHARED_BOARD=1): the team shares one
+# board through the TARGET repo's own remote, on a dedicated branch
+# `cauce/board` that holds only tasks.yaml. Each machine keeps a tiny clone
+# of that branch in boards/<repo>/shared/ and syncs it exactly like internal
+# mode syncs orchestration/tasks.yaml (pull, mutate, commit, push, retry).
+# The product branches never see it.
+SHARED_BRANCH = "cauce/board"
+SHARED = EXTERNAL and os.environ.get("CAUCE_SHARED_BOARD", "0").strip() in ("1", "true", "yes")
+if SHARED:
+    SHARED_DIR = BOARD_DIR / "shared"
+    TASKS_FILE = SHARED_DIR / "tasks.yaml"
+else:
+    SHARED_DIR = None
+
 
 def task_worktree_path(task_id: str) -> Path:
     """The one place that spells out claim_task.py's own worktree naming
@@ -291,10 +305,52 @@ def sync_board() -> None:
     lock). External mode: the board is a local file that nobody else
     writes, and pulling the user's own working checkout would be both
     pointless and invasive -- so this is a no-op."""
+    if SHARED:
+        with local_repo_lock():
+            ensure_shared_board()
+            run_git(["pull", "--rebase", "--quiet", "origin", SHARED_BRANCH], cwd=SHARED_DIR, check=False)
+        return
     if EXTERNAL:
         return
     with local_repo_lock():
         run_git(["pull", "--quiet"])
+
+
+def ensure_shared_board() -> None:
+    """First use on this machine: clone (or create and push) the target's
+    `cauce/board` branch into boards/<repo>/shared/. A board this machine
+    already had locally seeds a brand new shared branch."""
+    if not SHARED or (SHARED_DIR / ".git").exists():
+        return
+    url = run_git(["remote", "get-url", "origin"], check=False).stdout.strip()
+    if not url:
+        raise CauceError(f"CAUCE_SHARED_BOARD=1 needs an 'origin' remote in {REPO_ROOT}")
+    SHARED_DIR.mkdir(parents=True, exist_ok=True)
+    run_git(["init", "--quiet"], cwd=SHARED_DIR)
+    run_git(["remote", "add", "origin", url], cwd=SHARED_DIR, check=False)
+    fetched = run_git(["fetch", "--quiet", "origin", SHARED_BRANCH], cwd=SHARED_DIR, check=False)
+    if fetched.returncode == 0:
+        run_git(["checkout", "--quiet", "-b", SHARED_BRANCH, "--track", f"origin/{SHARED_BRANCH}"], cwd=SHARED_DIR)
+        print(f"(joined the team board: {url} branch {SHARED_BRANCH})", file=sys.stderr)
+        return
+    run_git(["checkout", "--quiet", "-b", SHARED_BRANCH], cwd=SHARED_DIR)
+    seed = BOARD_DIR / "tasks.yaml"
+    data = {"tasks": []}
+    if seed.exists():
+        try:
+            data = yaml.safe_load(seed.read_text(encoding="utf-8")) or data
+        except yaml.YAMLError:
+            pass
+    save_tasks(data, TASKS_FILE)
+    run_git(["add", "tasks.yaml"], cwd=SHARED_DIR)
+    run_git(["commit", "--quiet", "-m", "chore(cauce): start shared board"], cwd=SHARED_DIR)
+    push = run_git(["push", "--quiet", "-u", "origin", SHARED_BRANCH], cwd=SHARED_DIR, check=False)
+    if push.returncode != 0:
+        # someone created it at the same moment: take theirs
+        run_git(["fetch", "--quiet", "origin", SHARED_BRANCH], cwd=SHARED_DIR)
+        run_git(["reset", "--quiet", "--hard", f"origin/{SHARED_BRANCH}"], cwd=SHARED_DIR)
+        run_git(["branch", "--quiet", "--set-upstream-to", f"origin/{SHARED_BRANCH}"], cwd=SHARED_DIR, check=False)
+    print(f"(created the team board on {url} branch {SHARED_BRANCH})", file=sys.stderr)
 
 
 def git_pull_rebase(cwd: Path | None = None) -> None:
@@ -364,7 +420,7 @@ def push_tasks_with_retry(mutate_fn, commit_message: str, max_attempts: int = 5)
     push-rejection-retry below, which is a race over the shared remote,
     not over local files.
     """
-    if EXTERNAL:
+    if EXTERNAL and not SHARED:
         # The board isn't tracked by the target repo's git, so there is
         # nothing to pull, commit or push: just an atomic read-modify-write
         # of a local file under the lock. (mutate_fn is called exactly once.)
@@ -373,22 +429,28 @@ def push_tasks_with_retry(mutate_fn, commit_message: str, max_attempts: int = 5)
             save_tasks(data)
             return data
 
+    cwd = SHARED_DIR if SHARED else REPO_ROOT
     with local_repo_lock():
+        if SHARED:
+            ensure_shared_board()
         for attempt in range(1, max_attempts + 1):
-            git_pull()
+            if SHARED:
+                run_git(["pull", "--rebase", "--quiet", "origin", SHARED_BRANCH], cwd=cwd, check=False)
+            else:
+                git_pull()
             data = load_tasks()
             data = mutate_fn(data)
             save_tasks(data)
-            run_git(["add", str(TASKS_FILE)])
+            run_git(["add", str(TASKS_FILE)], cwd=cwd)
             # Nothing to commit can happen if mutate_fn is a no-op retry path;
             # guard so we don't hard-fail on an empty diff.
-            status = run_git(["status", "--porcelain", "--", str(TASKS_FILE)], check=False)
+            status = run_git(["status", "--porcelain", "--", str(TASKS_FILE)], cwd=cwd, check=False)
             if not status.stdout.strip():
                 return data
-            commit = run_git(["commit", "-m", commit_message], check=False)
+            commit = run_git(["commit", "-m", commit_message], cwd=cwd, check=False)
             if commit.returncode != 0:
                 raise CauceError(f"git commit failed:\n{commit.stderr.strip()}")
-            push = run_git(["push"], check=False)
+            push = run_git(["push", "origin", SHARED_BRANCH] if SHARED else ["push"], cwd=cwd, check=False)
             if push.returncode == 0:
                 return data
             if attempt == max_attempts:
@@ -406,8 +468,11 @@ def push_tasks_with_retry(mutate_fn, commit_message: str, max_attempts: int = 5)
                 f"rebasing and retrying, attempt {attempt + 1}/{max_attempts})",
                 file=sys.stderr,
             )
-            run_git(["reset", "--hard", "HEAD~1"], check=False)
-            run_git(["pull", "--rebase", "--quiet"], check=False)
+            run_git(["reset", "--hard", "HEAD~1"], cwd=cwd, check=False)
+            if SHARED:
+                run_git(["pull", "--rebase", "--quiet", "origin", SHARED_BRANCH], cwd=cwd, check=False)
+            else:
+                run_git(["pull", "--rebase", "--quiet"], check=False)
     raise CauceError("unreachable: push_tasks_with_retry exhausted attempts")
 
 
@@ -668,7 +733,10 @@ def run_declared_tests(task: dict[str, Any], cwd: Path) -> subprocess.CompletedP
 
 def load_tasks(path: Path | None = None) -> dict[str, Any]:
     p = path or TASKS_FILE
-    if EXTERNAL and p == TASKS_FILE and not p.exists():
+    if SHARED and p == TASKS_FILE and not p.exists():
+        with local_repo_lock():
+            ensure_shared_board()
+    if EXTERNAL and not SHARED and p == TASKS_FILE and not p.exists():
         # First use of this target: start an empty board for it.
         save_tasks({"tasks": []}, p)
         print(f"(created a new empty board for {REPO_ROOT.name}: {p})", file=sys.stderr)

@@ -60,6 +60,18 @@ plus the list of tasks other agents hold right now with their paths, plus
 the failure output when it is a retry. So write task descriptions that
 say what to leave behind (DOCS), and trust the handoff to carry it.
 
+## 1c. What else the agent's prompt carries (context budget)
+
+In this order (stable first, so prompt caching works): fixed working rules,
+project memory entries relevant to the task (by path, kind, or because they
+came from a dependency), a generated code map (signatures of files the
+dependencies changed and of files already in scope), dependency handoffs (the
+interface card if one was distilled), other agents' claims, then the task.
+A relaunch of the same task resumes the agent's own session when its CLI
+supports it and sends only the delta. So: keep descriptions focused on what
+THIS task builds; shared conventions belong in AGENTS.md or in memory
+(`cauce remember`), not repeated in every task.
+
 ## 2. What `scope` actually gates — and what it doesn't
 
 `scope` is a list of repo-relative paths (files, or directory prefixes

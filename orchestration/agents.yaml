@@ -15,6 +15,11 @@
 # effort      reasoning effort per tier, for CLIs that accept one. An env
 #             pin (CAUCE_<AGENT>_EFFORT) always wins.
 #
+# resume_flag / headless_flag (optional): force the flag that reopens the last
+#             session / runs one prompt non interactively. By default Cauce reads
+#             them from the CLI's own --help (`cauce caps` shows what it found);
+#             "" disables the feature for that agent.
+#
 # Tiers come from the task: its `tier` field if set, else its
 # suggested_model (haiku = light, sonnet = standard, opus/fable/argon =
 # heavy), else a guess from the task text. Every failed attempt (tests

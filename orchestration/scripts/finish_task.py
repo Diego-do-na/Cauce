@@ -40,6 +40,7 @@ Flow:
 from __future__ import annotations
 
 import argparse
+import os
 from typing import Any
 
 from check_merge import check_merge_conflict
@@ -92,6 +93,35 @@ def collect_handoff(task_id: str, branch: str) -> dict[str, Any]:
     except OSError:
         pass
     return handoff
+
+
+def distill_card(task: dict[str, Any], handoff: dict[str, Any]) -> str:
+    """Optional (local.yaml distill: true + a helper agent): turn the raw
+    handoff into a short interface card that dependents read instead of the
+    full notes. Any failure just means no card."""
+    try:
+        from local_config import load_local  # noqa: PLC0415
+        if not load_local().get("distill"):
+            return ""
+        from context_pack import signatures  # noqa: PLC0415
+        from headless import run_headless  # noqa: PLC0415
+        wt = task_worktree_path(task["id"])
+        sigs = []
+        for f in (handoff.get("files") or [])[:12]:
+            found = signatures(wt / f)
+            if found:
+                sigs.append(f + "\n    " + "\n    ".join(found))
+        prompt = (
+            "Write an INTERFACE CARD for the next coding agents that will build on this finished task. "
+            "At most 12 lines, no preamble: what it provides, the exact functions/endpoints/files to use "
+            "(with signatures), how to call them, and cautions. Only facts from the material below.\n\n"
+            f"TASK {task['id']}: {task.get('title', '')}\n{task.get('description', '')}\n\n"
+            f"COMMITS: {'; '.join(handoff.get('commits') or [])}\n"
+            f"SIGNATURES:\n{chr(10).join(sigs) or 'n/a'}\n\nAGENT NOTES:\n{handoff.get('notes') or 'none'}"
+        )
+        return (run_headless(prompt) or "")[:2000]
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _minutes_since(iso: str | None) -> float | None:
@@ -153,6 +183,16 @@ def main() -> None:
                 f"commit the real work, then re-run finish_task.py)"
             )
             return
+
+        # Mechanical scope check: files the branch changed outside the task's
+        # declared scope. Warn by default; CAUCE_SCOPE_STRICT=1 refuses.
+        from session import git_facts, outside_scope  # noqa: PLC0415
+        out_of_scope = outside_scope(git_facts(task)["files"], task.get("scope") or [])
+        if out_of_scope:
+            print(f"WARNING: {task_id} changed files outside its scope: {', '.join(out_of_scope[:15])}")
+            if os.environ.get("CAUCE_SCOPE_STRICT") == "1":
+                fail("CAUCE_SCOPE_STRICT=1: move those changes to their own task, or unset it to allow")
+                return
 
         test_result = None
         if task.get("test_paths"):
@@ -217,6 +257,17 @@ def main() -> None:
         # Capture the handoff now: cleanup below deletes the worktree that
         # holds the agent's .cauce-handoff.md.
         handoff = collect_handoff(task_id, branch)
+        if out_of_scope:
+            handoff["out_of_scope"] = out_of_scope[:30]
+        tokens = None
+        try:
+            from session import claude_usage  # noqa: PLC0415
+            tokens = claude_usage(task)
+        except Exception:  # noqa: BLE001 - telemetry must never block a finish
+            tokens = None
+        card = distill_card(task, handoff)
+        if card:
+            handoff["card"] = card
 
         # This is what actually lands the task's files in main -- without
         # it, every finished task stays stranded on its own branch forever
@@ -238,7 +289,19 @@ def main() -> None:
                 raise CauceError(f"task {task_id} disappeared from tasks.yaml during finish")
             current["status"] = "done"
             current["done_at"] = now_iso()
+            human = [ln for ln in str((current.get("handoff") or {}).get("notes") or "").splitlines()
+                     if ln.startswith("[human note]")]
+            if human:  # notes added with `cauce note` / the dashboard survive the finish
+                handoff["notes"] = "\n".join([handoff.get("notes") or "", *human]).strip()
             current["handoff"] = handoff
+            current.pop("checkpoint", None)
+            if tokens:
+                current["tokens"] = tokens
+            from memory import add_entry, extract_lessons  # noqa: PLC0415
+            from router import task_kind  # noqa: PLC0415
+            for lesson in extract_lessons(handoff.get("notes") or ""):
+                add_entry(data, lesson, list(current.get("scope") or []), [task_kind(current)],
+                          source=task_id, at=now_iso())
             minutes = _minutes_since(current.get("claimed_at"))
             if minutes is not None:
                 current["duration_min"] = minutes
@@ -251,7 +314,11 @@ def main() -> None:
 
     print(f"Done: {task_id} ({task['title']}) pushed and marked done.")
     print(f"  handoff: {len(handoff['files'])} files, {len(handoff['commits'])} commits"
-          f"{', agent notes captured' if handoff['notes'] else ', no agent notes (' + HANDOFF_FILE + ' missing)'}")
+          f"{', agent notes captured' if handoff['notes'] else ', no agent notes (' + HANDOFF_FILE + ' missing)'}"
+          f"{', interface card' if handoff.get('card') else ''}")
+    lessons = [m for m in (data.get("memory") or []) if m.get("source") == task_id]
+    if lessons:
+        print(f"  memory:  {len(lessons)} lesson(s) added to the project memory")
     notify("done", task, owner)
 
     unblocked = _newly_unblocked(data, task_id)

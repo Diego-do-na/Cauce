@@ -17,3 +17,5 @@ orchestration/boards/
 .DS_Store
 **/.DS_Store
 orchestration/.env.bak*
+orchestration/local.yaml
+orchestration/boards/*/shared/
