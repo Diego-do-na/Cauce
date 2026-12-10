@@ -20,7 +20,7 @@ from __future__ import annotations
 import subprocess
 import sys
 
-from common import CauceError, local_repo_lock
+from common import EXTERNAL, REPO_ROOT, CauceError, local_repo_lock
 
 
 def main() -> None:
@@ -28,9 +28,12 @@ def main() -> None:
     if not args:
         print("usage: locked_git.py <git args...>", file=sys.stderr)
         sys.exit(2)
+    # External mode: Cauce's own cwd is its own folder, not the repo it
+    # manages, so a bare `pull`/`fetch` must run against the target repo.
+    cwd = REPO_ROOT if EXTERNAL else None
     try:
         with local_repo_lock():
-            result = subprocess.run(["git", *args])
+            result = subprocess.run(["git", *args], cwd=cwd)
     except CauceError as exc:
         print(f"error: {exc}", file=sys.stderr)
         sys.exit(1)

@@ -50,7 +50,7 @@ AGENT="${2:-claude}"
 # default instead (confirmed working via `cursor-agent --model gpt-5-mini
 # -p ...`), independent of whatever suggested_model says. Override via
 # CAUCE_CURSOR_CHEAP_MODEL if a cheaper/better default is found later.
-CAUCE_CURSOR_CHEAP_MODEL="${CAUCE_CURSOR_CHEAP_MODEL:-gpt-5-mini}"
+CAUCE_CURSOR_CHEAP_MODEL="${CAUCE_CURSOR_CHEAP_MODEL:-}"  # env, else orchestration/.env, else gpt-5-mini
 
 resolve_model_flag() {
   local agent="$1" suggested="$2"
@@ -59,7 +59,41 @@ resolve_model_flag() {
       echo "${suggested:-haiku}"
       ;;
     cursor-agent|cursor)
-      echo "$CAUCE_CURSOR_CHEAP_MODEL"
+      local m="${CAUCE_CURSOR_CHEAP_MODEL:-$(dotenv_get CAUCE_CURSOR_CHEAP_MODEL)}"
+      echo "${m:-gpt-5-mini}"
+      ;;
+    muse)
+      # Meta's Muse Code CLI (`muse [OPTIONS] [PROMPT]`, --model <id>).
+      # Like cursor-agent it has its own model catalog, so Claude-style
+      # suggested_model values are never forwarded. Empty (the default)
+      # means "no --model flag" = Muse Code's own default model; set
+      # CAUCE_MUSE_MODEL (env or orchestration/.env) to pin one.
+      echo "${CAUCE_MUSE_MODEL:-$(dotenv_get CAUCE_MUSE_MODEL)}"
+      ;;
+    copilot)
+      # GitHub Copilot CLI (`copilot [OPTIONS]`, --model <id>, -i <prompt>).
+      # Own model catalog: Claude-style names are never forwarded. Empty (the
+      # default) = no --model flag = Copilot's own default; set
+      # CAUCE_COPILOT_MODEL (env or orchestration/.env) to pin one ('auto' lets
+      # Copilot pick).
+      echo "${CAUCE_COPILOT_MODEL:-$(dotenv_get CAUCE_COPILOT_MODEL)}"
+      ;;
+    agy)
+      # Google Antigravity CLI (`agy [OPTIONS]`, --model, --effort, -i <prompt>).
+      # Own model catalog (`agy models` lists it): Claude-style names are never
+      # forwarded. Empty (the default) = no --model flag = Antigravity's own
+      # default; set CAUCE_AGY_MODEL (env or orchestration/.env) to pin one.
+      local pinned="${CAUCE_AGY_MODEL:-$(dotenv_get CAUCE_AGY_MODEL)}"
+      if [ -n "$pinned" ]; then
+        echo "$pinned"
+      else
+        case "$suggested" in
+          opus) echo "gemini-4-argon-high" ;;
+          sonnet) echo "gemini-3.8-flash-high" ;;
+          argon) echo "gemini-4-argon-high" ;;
+          *) echo "" ;;
+        esac
+      fi
       ;;
     *)
       echo "$suggested"
@@ -78,7 +112,7 @@ build_task_prompt() {
   local task_id="$1"
   TASK_ID_ENV="$task_id" python3 - <<'PY'
 import os, sys
-sys.path.insert(0, "scripts")
+sys.path.insert(0, os.environ.get("CAUCE_SCRIPTS_DIR", "scripts"))
 from common import load_tasks, find_task
 task_id = os.environ["TASK_ID_ENV"]
 data = load_tasks()
@@ -92,6 +126,12 @@ if task:
             "\n\nBefore finishing, run and satisfy these declared tests "
             f"(finish_task.py will re-run them and refuse to merge if they fail):\n{listed}"
         )
+    prompt += (
+        "\n\nTEST POLICY: do NOT run the full test suite (a bare `pytest` over tests/). "
+        "Run only the declared tests above plus any existing test file that covers a module you changed "
+        "(find them with grep on the module name). Docker-marked tests only when the task touches the sandbox. "
+        "The owner runs the full suite at checkpoints; say in your report which tests you ran and which you did not."
+    )
     print(prompt)
 PY
 }
@@ -111,8 +151,10 @@ sync_worktree_with_main() {
   python scripts/locked_git.py -C "$worktree" fetch origin --quiet && python scripts/locked_git.py -C "$worktree" rebase origin/main --quiet
 }
 
-MAIN_ROOT="$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,""); print; exit}')"
-cd "$MAIN_ROOT/orchestration"
+# shellcheck disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/_env.sh"   # sets MAIN_ROOT, CAUCE_HOME, CAUCE_EXTERNAL
+export CAUCE_SCRIPTS_DIR="$CAUCE_HOME/scripts"  # python helpers below import from here, whatever the cwd
+cd "$CAUCE_HOME"
 
 if [ -d ".venv" ]; then
   # shellcheck disable=SC1091
@@ -120,7 +162,7 @@ if [ -d ".venv" ]; then
 fi
 
 if [ -z "$OWNER" ]; then
-  OWNER="$(git config user.name || true)"
+  OWNER="$(git -C "$MAIN_ROOT" config user.name || true)"
 fi
 if [ -z "$OWNER" ]; then
   echo "error: no owner given and \`git config user.name\` is empty. Run ./orchestration/scripts/setup.sh first, or pass a name: ./orchestration/scripts/work.sh <name>" >&2
@@ -158,14 +200,49 @@ if ! sync_worktree_with_main "$WORKTREE"; then
 fi
 
 MODEL_VALUE="$(resolve_model_flag "$AGENT" "$SUGGESTED_MODEL")"
-TASK_PROMPT="$(build_task_prompt "$TASK_ID" 2>/dev/null || true)"
+# Retry: several fleet loops start at once and contend for the board.
+TASK_PROMPT=""
+for _try in 1 2 3 4 5; do
+  TASK_PROMPT="$(build_task_prompt "$TASK_ID" 2>/tmp/cauce-prompt-$TASK_ID.err || true)"
+  [ -n "$TASK_PROMPT" ] && break
+  sleep $((_try * 3))
+done
+[ -z "$TASK_PROMPT" ] && echo "prompt error (see /tmp/cauce-prompt-$TASK_ID.err):" >&2 && tail -5 "/tmp/cauce-prompt-$TASK_ID.err" >&2
 
 AGENT_ARGS=("$AGENT")
 if [ -n "$MODEL_VALUE" ]; then
   AGENT_ARGS+=(--model "$MODEL_VALUE")
 fi
+if [ "$AGENT" = "agy" ]; then
+  AGY_EFFORT="${CAUCE_AGY_EFFORT:-$(dotenv_get CAUCE_AGY_EFFORT)}"
+  if [ -n "$AGY_EFFORT" ]; then
+    AGENT_ARGS+=(--effort "$AGY_EFFORT")
+  fi
+  AGY_MODE="${CAUCE_AGY_MODE:-$(dotenv_get CAUCE_AGY_MODE)}"
+  AGENT_ARGS+=(--mode "${AGY_MODE:-auto}")
+  if [ "${CAUCE_AGY_SKIP_PERMISSIONS:-$(dotenv_get CAUCE_AGY_SKIP_PERMISSIONS)}" = "1" ]; then
+    AGENT_ARGS+=(--dangerously-skip-permissions)
+  fi
+fi
+if [ "$AGENT" = "copilot" ]; then
+  COPILOT_EFFORT="${CAUCE_COPILOT_EFFORT:-$(dotenv_get CAUCE_COPILOT_EFFORT)}"
+  if [ -n "$COPILOT_EFFORT" ]; then
+    AGENT_ARGS+=(--reasoning-effort "$COPILOT_EFFORT")
+  fi
+fi
+if [ "$AGENT" = "muse" ]; then
+  MUSE_EFFORT="${CAUCE_MUSE_EFFORT:-$(dotenv_get CAUCE_MUSE_EFFORT)}"
+  if [ -n "$MUSE_EFFORT" ]; then
+    AGENT_ARGS+=(--reasoning-effort "$MUSE_EFFORT")
+  fi
+fi
 if [ -n "$TASK_PROMPT" ]; then
-  AGENT_ARGS+=("$TASK_PROMPT")
+  if [ "$AGENT" = "copilot" ] || [ "$AGENT" = "agy" ]; then
+    # Copilot and Antigravity take the prompt via -i (interactive + auto-run), not positionally.
+    AGENT_ARGS+=(-i "$TASK_PROMPT")
+  else
+    AGENT_ARGS+=("$TASK_PROMPT")
+  fi
 fi
 
 echo ""
@@ -175,5 +252,6 @@ if [ -z "$TASK_PROMPT" ]; then
 fi
 echo "Tip: when the session ends, run 'python orchestration/scripts/task_log.py $TASK_ID'"
 echo "     before finish_task.py to review what the agent actually did."
+prepare_agent_env "$AGENT"
 cd "$WORKTREE"
 exec "${AGENT_ARGS[@]}"

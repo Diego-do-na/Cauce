@@ -8,3 +8,12 @@ venv/
 # Cauce orchestration tooling — never product code, never shipped.
 orchestration/boss-dashboard/_mirror/
 orchestration/.git.lock
+
+# Boards for external target repos (CAUCE_TARGET_REPO): local state about
+# other projects, never part of Cauce itself.
+orchestration/boards/
+
+# macOS and local env backups
+.DS_Store
+**/.DS_Store
+orchestration/.env.bak*

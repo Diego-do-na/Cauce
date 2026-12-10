@@ -8,12 +8,10 @@ Usage:
 Algorithm:
     1. git pull.
     2. Among tasks with status=todo whose depends_on are all done, take
-       the first one (file order).
-    3. Make sure its `scope` doesn't overlap the scope of any task that is
-       currently status=claimed. If it does, abort with a clear error —
-       we do NOT silently skip to the next candidate, since scope
-       collisions usually mean the task list itself needs a human to
-       re-scope it.
+       the first one (file order) that this owner's agent may take (the
+       optional `agents` list) and whose `scope` doesn't overlap any task
+       currently status=claimed. Blocked candidates are skipped; if every
+       candidate is blocked, abort with a clear error listing why.
     4. Set owner/status/claimed_at and push. If the push is rejected
        because someone else claimed first, pull --rebase and restart the
        whole search from scratch (up to 5 attempts) — the "first eligible
@@ -31,7 +29,9 @@ from typing import Any
 
 from common import (
     CauceError,
+    EXTERNAL,
     REPO_ROOT,
+    _default_base_branch,
     assert_main_checkout,
     dependencies_satisfied,
     fail,
@@ -40,17 +40,69 @@ from common import (
     now_iso,
     push_tasks_with_retry,
     run_git,
+    task_worktree_path,
     tasks_by_id,
 )
 from notify_discord import notify
 
 
-def _find_eligible_task(data: dict[str, Any]) -> dict[str, Any] | None:
-    by_id = tasks_by_id(data)
-    for task in data.get("tasks", []):
-        if task.get("status") == "todo" and dependencies_satisfied(task, by_id):
-            return task
+KNOWN_AGENTS = ("cursor-agent", "copilot", "claude", "cursor", "muse", "agy")
+
+
+def agent_of(owner: str) -> str | None:
+    """The agent a loop runs, from its owner name (`<owner>-<agent>`, as fleet.sh and
+    autopilot.sh name them). None for a plain human owner."""
+    for name in KNOWN_AGENTS:  # longest names first, so "cursor-agent" wins over "cursor"
+        if owner.endswith("-" + name):
+            return "cursor-agent" if name == "cursor" else name
     return None
+
+
+def agent_allowed(task: dict[str, Any], owner: str) -> bool:
+    """A task may list the agents allowed to take it (`agents`). Empty = anyone.
+    "human" in the list means a plain human owner (no agent suffix) may take it."""
+    allowed = task.get("agents") or []
+    if not allowed:
+        return True
+    agent = agent_of(owner)
+    return (agent or "human") in allowed
+
+
+def _eligible_tasks(data: dict[str, Any]) -> list[dict[str, Any]]:
+    by_id = tasks_by_id(data)
+    return [
+        task
+        for task in data.get("tasks", [])
+        if task.get("status") == "todo" and dependencies_satisfied(task, by_id)
+    ]
+
+
+def _find_eligible_task(data: dict[str, Any]) -> dict[str, Any] | None:
+    eligible = _eligible_tasks(data)
+    return eligible[0] if eligible else None
+
+
+def pick_task(data: dict[str, Any], owner: str) -> dict[str, Any]:
+    """First eligible task (file order) this owner's agent may take and whose scope does
+    not overlap any claimed task. Conflicting candidates are skipped, not fatal: with many
+    small tasks, one busy file must not stall every loop. Raises CauceError when nothing fits."""
+    eligible = _eligible_tasks(data)
+    if not eligible:
+        raise CauceError("no eligible task: nothing is status=todo with all dependencies done")
+    claimed = [t for t in data.get("tasks", []) if t.get("status") == "claimed"]
+    blocked: list[str] = []
+    for candidate in eligible:
+        if not agent_allowed(candidate, owner):
+            blocked.append(f"{candidate['id']} (agents: {candidate.get('agents')})")
+            continue
+        conflict = find_scope_conflict(candidate.get("scope") or [], claimed)
+        if conflict is not None:
+            blocked.append(f"{candidate['id']} (scope overlaps claimed {conflict['id']})")
+            continue
+        return candidate
+    raise CauceError(
+        f"no eligible task for {owner!r}: every candidate is blocked: " + "; ".join(blocked)
+    )
 
 
 def claim_next_task(owner: str, max_attempts: int = 5) -> dict[str, Any]:
@@ -60,20 +112,7 @@ def claim_next_task(owner: str, max_attempts: int = 5) -> dict[str, Any]:
     claimed_holder: dict[str, Any] = {}
 
     def mutate(data: dict[str, Any]) -> dict[str, Any]:
-        candidate = _find_eligible_task(data)
-        if candidate is None:
-            raise CauceError("no eligible task: nothing is status=todo with all dependencies done")
-
-        claimed_tasks = [t for t in data.get("tasks", []) if t.get("status") == "claimed"]
-        conflict = find_scope_conflict(candidate.get("scope") or [], claimed_tasks)
-        if conflict is not None:
-            raise CauceError(
-                f"task {candidate['id']} ({candidate['title']!r}) has a scope "
-                f"conflict with currently-claimed task {conflict['id']} "
-                f"({conflict['title']!r}): scope {candidate.get('scope')} "
-                f"overlaps {conflict.get('scope')}. Resolve the overlap in "
-                f"tasks.yaml (via add_task.py / manual re-scoping) before claiming."
-            )
+        candidate = pick_task(data, owner)
 
         candidate["owner"] = owner
         candidate["status"] = "claimed"
@@ -88,10 +127,15 @@ def claim_next_task(owner: str, max_attempts: int = 5) -> dict[str, Any]:
 
 def create_worktree(task_id: str) -> Path:
     branch = f"task/{task_id}"
-    worktree_path = REPO_ROOT.parent / f"task-{task_id}"
+    worktree_path = task_worktree_path(task_id)
     if worktree_path.exists():
         raise CauceError(f"worktree path already exists: {worktree_path}")
-    run_git(["worktree", "add", str(worktree_path), "-b", branch])
+    args = ["worktree", "add", str(worktree_path), "-b", branch]
+    if EXTERNAL:
+        # The user's own checkout may be sitting on any branch: always start
+        # the task from the base branch (main), not from whatever HEAD is.
+        args.append(_default_base_branch())
+    run_git(args)
     return worktree_path
 
 

@@ -31,6 +31,7 @@ from common import (
     load_tasks,
     local_repo_lock,
     run_git,
+    sync_board,
     tasks_by_id,
 )
 
@@ -71,7 +72,7 @@ def run_once(owner: str) -> None:
         # process's own locked claim/finish critical section (e.g. a
         # second poller, or a manual claim_task.py, sharing this checkout).
         with local_repo_lock():
-            run_git(["pull", "--quiet"])
+            sync_board()
     except CauceError as exc:
         print(f"warning: git pull failed this cycle ({exc}); will retry next interval", file=sys.stderr)
         return

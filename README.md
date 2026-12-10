@@ -33,6 +33,36 @@ pull or a git push. The two dashboards are just local read/write views
 into that same tasks.yaml.
 ```
 
+## Working on a different repo (external target mode)
+
+Instead of copying Cauce into a project, keep it in its own folder and point
+it at the repo to work on with `CAUCE_TARGET_REPO` (in the shell, or as a
+default in `orchestration/.env`):
+
+```bash
+export CAUCE_TARGET_REPO=~/Desktop/Proyects/Exhibit-A
+./orchestration/scripts/work.sh '' muse     # claim next task, launch Muse Code in its worktree
+./orchestration/scripts/finish.sh T001      # run its tests, merge into the target's main, mark done
+PORT=8001 ./orchestration/scripts/dashboard.sh   # live board for that target
+```
+
+- **Nothing of Cauce is added to the target repo.** The board lives in
+  `orchestration/boards/<repo-name>/tasks.yaml` (gitignored, local file, no
+  commit/push of the board). Worktrees are siblings of the target named
+  `<repo>-task-<id>`, branches are `task/<id>`.
+- **One board per target**; switch targets by changing the variable. Run one
+  dashboard per target on different ports.
+- **Your checkout is never reset.** `finish` refuses if tracked files have
+  uncommitted changes, fast-forwards (never `reset --hard`) the base branch,
+  and puts the branch you were on back afterwards.
+- **The dashboard** reads the board file and the target's task branches
+  directly, so it is live (no mirror clone).
+- **Agents:** `claude` (default), `cursor-agent` and `muse`
+  (Meta's Muse Code CLI: `muse [OPTIONS] [PROMPT]`). For `muse`, put
+  `META_API_KEY` in `orchestration/.env` (exported to `muse` only) or use
+  `muse login`; pin a model with `CAUCE_MUSE_MODEL`. `task_log.py` only
+  parses Claude Code transcripts, so review `muse` sessions with `git diff`.
+
 ## Using this as a template for a new project
 
 This repo is meant to be **copied wholesale** into a new hackathon/project

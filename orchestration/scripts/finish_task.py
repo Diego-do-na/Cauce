@@ -58,6 +58,7 @@ from common import (
     push_tasks_with_retry,
     run_declared_tests,
     run_git,
+    sync_board,
     task_worktree_path,
     tasks_by_id,
 )
@@ -90,7 +91,7 @@ def main() -> None:
         # and test-merge it), and an unlocked pull here could otherwise
         # race against another local process's own locked critical section.
         with local_repo_lock():
-            run_git(["pull", "--quiet"])
+            sync_board()
             data = load_tasks()
         task = find_task(data, task_id)
         if task is None:

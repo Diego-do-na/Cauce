@@ -10,8 +10,9 @@ set -euo pipefail
 
 TASK_ID="${1:?usage: ./orchestration/scripts/finish.sh <task-id>}"
 
-MAIN_ROOT="$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,""); print; exit}')"
-cd "$MAIN_ROOT/orchestration"
+# shellcheck disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/_env.sh"   # sets MAIN_ROOT, CAUCE_HOME, CAUCE_EXTERNAL
+cd "$CAUCE_HOME"
 
 if [ -d ".venv" ]; then
   # shellcheck disable=SC1091

@@ -87,7 +87,7 @@
   <div class="page">
     <header>
       <div>
-        <h1>Cauce</h1>
+        <h1>Cauce<span id="target-name" style="font-weight:400;opacity:.65"></span></h1>
         <div class="subtitle"><span class="status-dot" id="status-dot"></span>boss dashboard · read-only</div>
       </div>
       <div class="subtitle" id="last-updated">—</div>
@@ -190,6 +190,8 @@
       const changed = snapshot !== lastSnapshot;
       lastSnapshot = snapshot;
 
+      document.getElementById("target-name").textContent = data.target ? ` · ${data.target}` : "";
+      document.title = data.target ? `Cauce — ${data.target}` : "Cauce — Boss Dashboard";
       document.getElementById("progress-label").textContent = `${data.done_count} / ${data.total} tasks done`;
       document.getElementById("progress-percent").textContent = `${data.percent_complete}%`;
       document.getElementById("progress-fill").style.width = `${data.percent_complete}%`;

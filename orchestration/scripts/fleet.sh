@@ -16,7 +16,7 @@
 # other's claimed task for their own.
 #
 # Usage:
-#   ./orchestration/scripts/fleet.sh                          # auto-detects claude/cursor-agent on PATH
+#   ./orchestration/scripts/fleet.sh                          # auto-detects claude/cursor-agent/muse/copilot/agy on PATH
 #   ./orchestration/scripts/fleet.sh Diego                     # explicit base owner, auto-detect agents
 #   ./orchestration/scripts/fleet.sh Diego claude cursor-agent # explicit owner + explicit agent list
 #
@@ -31,7 +31,8 @@ BASE_OWNER="${1:-}"
 if [ "$#" -gt 0 ]; then shift; fi
 AGENTS=("$@")
 
-MAIN_ROOT="$(git worktree list --porcelain | awk 'NR==1{sub(/^worktree /,""); print; exit}')"
+# shellcheck disable=SC1091
+source "$(dirname "${BASH_SOURCE[0]}")/_env.sh"   # sets MAIN_ROOT, CAUCE_HOME, CAUCE_EXTERNAL
 
 if [ -z "$BASE_OWNER" ]; then
   BASE_OWNER="$(git -C "$MAIN_ROOT" config user.name || true)"
@@ -44,7 +45,7 @@ fi
 if [ "${#AGENTS[@]}" -eq 0 ]; then
   # The real binary is `cursor-agent`, not `cursor` -- `which cursor`
   # doesn't resolve even when Cursor CLI is installed and authenticated.
-  for candidate in claude cursor-agent; do
+  for candidate in claude cursor-agent muse copilot agy; do
     if command -v "$candidate" >/dev/null 2>&1; then
       AGENTS+=("$candidate")
     fi
@@ -52,7 +53,7 @@ if [ "${#AGENTS[@]}" -eq 0 ]; then
 fi
 
 if [ "${#AGENTS[@]}" -eq 0 ]; then
-  echo "error: neither 'claude' nor 'cursor-agent' found on PATH, and none given explicitly." >&2
+  echo "error: none of 'claude', 'cursor-agent', 'muse', 'copilot' or 'agy' found on PATH, and none given explicitly." >&2
   exit 1
 fi
 
@@ -75,7 +76,7 @@ fi
 
 if [ "${#AGENTS[@]}" -eq 1 ]; then
   echo "Only one agent CLI available (${AGENTS[0]}) — running a single autopilot loop, nothing to parallelize."
-  exec "$MAIN_ROOT/orchestration/scripts/autopilot.sh" "${BASE_OWNER}-${AGENTS[0]}" "${AGENTS[0]}"
+  exec "$CAUCE_HOME/scripts/autopilot.sh" "${BASE_OWNER}-${AGENTS[0]}" "${AGENTS[0]}"
 fi
 
 echo "Starting one autopilot loop per agent: ${AGENTS[*]}"
@@ -93,10 +94,15 @@ if [ "$(uname -s)" = "Darwin" ] && command -v osascript >/dev/null 2>&1; then
     # substitution and it creates the literal, unrandomized filename
     # instead, which then collides on every subsequent call.
     LAUNCHER="$(mktemp /tmp/cauce-fleet-XXXXXX)"
+    # In external mode each new Terminal window must know the target repo.
+    TARGET_EXPORT=""
+    if [ "$CAUCE_EXTERNAL" = "1" ]; then
+      TARGET_EXPORT="export CAUCE_TARGET_REPO=$(printf '%q' "$CAUCE_TARGET_REPO")"$'\n'
+    fi
     cat > "$LAUNCHER" <<EOF
 #!/usr/bin/env bash
 cd "$MAIN_ROOT"
-exec "$MAIN_ROOT/orchestration/scripts/autopilot.sh" "$WORKER_OWNER" "$agent"
+${TARGET_EXPORT}exec "$CAUCE_HOME/scripts/autopilot.sh" "$WORKER_OWNER" "$agent"
 EOF
     chmod +x "$LAUNCHER"
     osascript -e "tell application \"Terminal\" to do script \"$LAUNCHER\"" >/dev/null
@@ -110,6 +116,10 @@ else
   echo ""
   for agent in "${AGENTS[@]}"; do
     WORKER_OWNER="${BASE_OWNER}-${agent}"
-    echo "  cd \"$MAIN_ROOT\" && ./orchestration/scripts/autopilot.sh \"$WORKER_OWNER\" \"$agent\""
+    if [ "$CAUCE_EXTERNAL" = "1" ]; then
+      echo "  CAUCE_TARGET_REPO=\"$CAUCE_TARGET_REPO\" \"$CAUCE_HOME/scripts/autopilot.sh\" \"$WORKER_OWNER\" \"$agent\""
+    else
+      echo "  cd \"$MAIN_ROOT\" && ./orchestration/scripts/autopilot.sh \"$WORKER_OWNER\" \"$agent\""
+    fi
   done
 fi

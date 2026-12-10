@@ -30,6 +30,7 @@ def add_task(
     suggested_model: str = "",
     test_paths: list[str] | None = None,
     max_attempts: int = 5,
+    agents: list[str] | None = None,
 ) -> str:
     """Validates, appends, commits, and pushes a new task. Returns the new
     task's id. Raises CauceError on any validation or git failure.
@@ -70,6 +71,7 @@ def add_task(
                 "depends_on": list(depends_on),
                 "test_paths": list(test_paths),
                 "suggested_model": suggested_model,
+                "agents": list(agents or []),
                 "status": "todo",
                 "owner": None,
                 "branch": None,
@@ -90,6 +92,8 @@ def main() -> None:
     parser.add_argument("--scope", action="append", required=True, help="Repeatable: one path per flag.")
     parser.add_argument("--depends-on", action="append", default=[], help="Repeatable: one task id per flag.")
     parser.add_argument("--suggested-model", default="")
+    parser.add_argument("--agent", action="append", default=[], dest="agents",
+                        help="Repeatable: agents allowed to take it (claude, cursor-agent, muse, copilot, agy, human). Default: any.")
     parser.add_argument(
         "--test-path",
         action="append",
@@ -109,6 +113,7 @@ def main() -> None:
             depends_on=args.depends_on,
             suggested_model=args.suggested_model,
             test_paths=args.test_paths,
+            agents=args.agents,
         )
     except CauceError as exc:
         fail(str(exc))

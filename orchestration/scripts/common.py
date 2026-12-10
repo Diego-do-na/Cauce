@@ -77,33 +77,66 @@ def find_repo_root(start: Path | None = None) -> Path:
 # Cauce's own state lives under ORCHESTRATION_ROOT instead, so the task
 # board, scripts, dashboards and this tool's own secrets stay out of the
 # product-code tree the agents work in.
-REPO_ROOT = find_repo_root()
-ORCHESTRATION_ROOT = REPO_ROOT / "orchestration"
-TASKS_FILE = ORCHESTRATION_ROOT / "tasks.yaml"
+#
+# EXTERNAL TARGET MODE (CAUCE_TARGET_REPO=/path/to/other/repo): Cauce runs
+# as a standalone tool *outside* the product repo. REPO_ROOT then points at
+# the target repo (where worktrees, branches and merges happen), while all
+# Cauce state -- the task board, lock file, .env -- stays in Cauce's own
+# folder under boards/<target-name>/. Nothing of Cauce is ever added to the
+# target repo, and the board is a plain local file (no commit/push of
+# tasks.yaml), because it isn't tracked by the target's git at all.
+CAUCE_HOME = Path(__file__).resolve().parents[1]  # .../orchestration
+
+# CAUCE_TARGET_REPO may itself live in .env, so load Cauce's own .env first.
+# Missing .env is fine (nothing to load); an existing shell export always
+# wins over .env (override=False) so a one-off `export ...=...` in your
+# terminal still takes precedence for testing.
+load_dotenv(CAUCE_HOME / ".env", override=False)
+
+_TARGET_ENV = os.environ.get("CAUCE_TARGET_REPO", "").strip()
+EXTERNAL = bool(_TARGET_ENV)
+
+if EXTERNAL:
+    _target_path = Path(_TARGET_ENV).expanduser()
+    if not _target_path.is_dir():
+        raise CauceError(f"CAUCE_TARGET_REPO={_TARGET_ENV!r} is not a directory")
+    REPO_ROOT = find_repo_root(_target_path)
+    ORCHESTRATION_ROOT = CAUCE_HOME
+    BOARD_DIR = CAUCE_HOME / "boards" / REPO_ROOT.name
+    BOARD_DIR.mkdir(parents=True, exist_ok=True)
+    TASKS_FILE = BOARD_DIR / "tasks.yaml"
+else:
+    REPO_ROOT = find_repo_root()
+    ORCHESTRATION_ROOT = REPO_ROOT / "orchestration"
+    BOARD_DIR = ORCHESTRATION_ROOT
+    TASKS_FILE = ORCHESTRATION_ROOT / "tasks.yaml"
 DISCORD_MAP_FILE = ORCHESTRATION_ROOT / "discord_map.yaml"
 
 
 def task_worktree_path(task_id: str) -> Path:
     """The one place that spells out claim_task.py's own worktree naming
-    convention (`../task-<id>`, a sibling of REPO_ROOT) -- so
-    cleanup_task_worktree, task_log.py, and finish_task.py's test gate all
-    agree on it instead of each re-deriving the same path independently."""
+    convention (a sibling of REPO_ROOT) -- so cleanup_task_worktree,
+    task_log.py, and finish_task.py's test gate all agree on it instead of
+    each re-deriving the same path independently.
+
+    Internal mode: `../task-<id>`. External mode: `../<repo>-task-<id>`, so
+    boards for different target repos never collide on the same T001 name."""
+    if EXTERNAL:
+        return REPO_ROOT.parent / f"{REPO_ROOT.name}-task-{task_id}"
     return REPO_ROOT.parent / f"task-{task_id}"
 
 # Every script and both apps import common.py, so this is the one place
 # that needs to load .env — DISCORD_WEBHOOK_URL / DISCORD_BOT_TOKEN end up
 # in os.environ from here on, exactly as if they'd been exported by hand.
-# Missing .env is fine (nothing to load); an existing shell export always
-# wins over .env (override=False) so a one-off `export ...=...` in your
-# terminal still takes precedence for testing.
-load_dotenv(ORCHESTRATION_ROOT / ".env", override=False)
+if ORCHESTRATION_ROOT != CAUCE_HOME:
+    load_dotenv(ORCHESTRATION_ROOT / ".env", override=False)
 
 
 # ---------------------------------------------------------------------------
 # local (same-machine) mutual exclusion
 # ---------------------------------------------------------------------------
 
-_LOCAL_LOCK_FILE = ORCHESTRATION_ROOT / ".git.lock"
+_LOCAL_LOCK_FILE = BOARD_DIR / ".git.lock"
 
 # Re-entrancy bookkeeping for local_repo_lock(): flock() on a *second* fd of
 # the same file would block against our own first fd, so nested acquisitions
@@ -247,6 +280,19 @@ def git_pull(cwd: Path | None = None) -> None:
     run_git(["pull", "--quiet"], cwd=cwd)
 
 
+def sync_board() -> None:
+    """Make sure tasks.yaml is fresh before reading it for a decision.
+
+    Internal mode: the board is committed to the repo, so pull (under the
+    lock). External mode: the board is a local file that nobody else
+    writes, and pulling the user's own working checkout would be both
+    pointless and invasive -- so this is a no-op."""
+    if EXTERNAL:
+        return
+    with local_repo_lock():
+        run_git(["pull", "--quiet"])
+
+
 def git_pull_rebase(cwd: Path | None = None) -> None:
     run_git(["pull", "--rebase", "--quiet"], cwd=cwd)
 
@@ -314,6 +360,15 @@ def push_tasks_with_retry(mutate_fn, commit_message: str, max_attempts: int = 5)
     push-rejection-retry below, which is a race over the shared remote,
     not over local files.
     """
+    if EXTERNAL:
+        # The board isn't tracked by the target repo's git, so there is
+        # nothing to pull, commit or push: just an atomic read-modify-write
+        # of a local file under the lock. (mutate_fn is called exactly once.)
+        with local_repo_lock():
+            data = mutate_fn(load_tasks())
+            save_tasks(data)
+            return data
+
     with local_repo_lock():
         for attempt in range(1, max_attempts + 1):
             git_pull()
@@ -385,6 +440,59 @@ def branch_has_real_work(branch: str, base: str | None = None) -> bool:
         return True
 
 
+def _merge_branch_external(branch: str, commit_message: str) -> None:
+    """Non-destructive variant of merge_branch_to_main for external target
+    mode, where REPO_ROOT is the user's *own* working checkout (not a
+    checkout Cauce owns). It therefore never runs `reset --hard`, which
+    could throw away the user's unpushed commits or uncommitted edits:
+
+      - refuses if tracked files have uncommitted changes;
+      - fast-forwards the local base branch to origin/<base> only if that
+        is possible (refuses if local and origin have diverged);
+      - merges the local task branch with --no-ff and pushes the base
+        branch; a rejected push is reported, never "fixed" by discarding
+        anything;
+      - puts the user's previously checked-out branch back afterwards.
+    """
+    with local_repo_lock():
+        base = _default_base_branch()
+        dirty = run_git(["status", "--porcelain", "--untracked-files=no"]).stdout.strip()
+        if dirty:
+            raise CauceError(
+                f"{REPO_ROOT} has uncommitted changes to tracked files, so Cauce won't "
+                f"switch to {base} and merge. Commit or stash them, then re-run finish. "
+                f"The task stays claimed.\n{dirty}"
+            )
+        previous = git_current_branch()
+        run_git(["fetch", "origin", "--quiet"])
+        if previous != base:
+            run_git(["checkout", "--quiet", base])
+        try:
+            ff = run_git(["merge", "--ff-only", "--quiet", f"origin/{base}"], check=False)
+            if ff.returncode != 0:
+                raise CauceError(
+                    f"local {base} and origin/{base} have diverged; Cauce won't guess how to "
+                    f"reconcile them. Rebase or merge by hand in {REPO_ROOT}, then re-run finish."
+                )
+            merge = run_git(["merge", "--no-ff", branch, "-m", commit_message], check=False)
+            if merge.returncode != 0:
+                run_git(["merge", "--abort"], check=False)
+                raise CauceError(
+                    f"merging {branch} into {base} produced a conflict. Resolve by hand: "
+                    f"cd {REPO_ROOT} && git checkout {base} && git merge {branch}"
+                )
+            push = run_git(["push", "origin", base], check=False)
+            if push.returncode != 0:
+                raise CauceError(
+                    f"{branch} is merged into local {base}, but pushing {base} failed:\n"
+                    f"{push.stderr.strip()}\nPush it yourself (git push origin {base}); "
+                    f"nothing was discarded."
+                )
+        finally:
+            if previous != base:
+                run_git(["checkout", "--quiet", previous], check=False)
+
+
 def merge_branch_to_main(branch: str, commit_message: str, max_attempts: int = 5) -> None:
     """Actually merges `branch` into the base branch (main) in THIS
     checkout and pushes it for real -- as opposed to check_merge_conflict,
@@ -399,6 +507,10 @@ def merge_branch_to_main(branch: str, commit_message: str, max_attempts: int = 5
     non-overlapping scopes, and check_merge_conflict already screened for
     it against a slightly earlier snapshot of main.
     """
+    if EXTERNAL:
+        _merge_branch_external(branch, commit_message)
+        return
+
     with local_repo_lock():
         base = _default_base_branch()
         for attempt in range(1, max_attempts + 1):
@@ -458,7 +570,20 @@ def cleanup_task_worktree(task_id: str, branch: str) -> None:
                     file=sys.stderr,
                 )
 
-        branch_delete = run_git(["branch", "-d", branch], check=False)
+        if EXTERNAL:
+            # `branch -d` judges "merged" against the CURRENT HEAD, and in
+            # external mode HEAD is whatever branch the user was on (not
+            # main). So verify against the base branch explicitly and only
+            # then delete: never forces past an actually-unmerged branch.
+            try:
+                base = _default_base_branch()
+                merged = run_git(["merge-base", "--is-ancestor", branch, base], check=False).returncode == 0
+            except CauceError:
+                merged = False
+            delete_flag = "-D" if merged else "-d"
+        else:
+            delete_flag = "-d"
+        branch_delete = run_git(["branch", delete_flag, branch], check=False)
         if branch_delete.returncode != 0:
             print(
                 f"  (warning: could not delete local branch {branch}: "
@@ -539,6 +664,10 @@ def run_declared_tests(task: dict[str, Any], cwd: Path) -> subprocess.CompletedP
 
 def load_tasks(path: Path | None = None) -> dict[str, Any]:
     p = path or TASKS_FILE
+    if EXTERNAL and p == TASKS_FILE and not p.exists():
+        # First use of this target: start an empty board for it.
+        save_tasks({"tasks": []}, p)
+        print(f"(created a new empty board for {REPO_ROOT.name}: {p})", file=sys.stderr)
     try:
         with open(p, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}

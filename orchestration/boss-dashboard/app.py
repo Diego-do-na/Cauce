@@ -40,7 +40,14 @@ ORCH_ROOT = APP_DIR.parent          # .../orchestration
 GIT_ROOT = ORCH_ROOT.parent         # the actual product repo root
 sys.path.insert(0, str(ORCH_ROOT / "scripts"))
 
-from common import CauceError, dependencies_satisfied, load_tasks, tasks_by_id  # noqa: E402
+from common import (  # noqa: E402
+    EXTERNAL,
+    REPO_ROOT,
+    CauceError,
+    dependencies_satisfied,
+    load_tasks,
+    tasks_by_id,
+)
 
 MIRROR_PATH = Path(os.environ.get("CAUCE_MIRROR_PATH", APP_DIR / "_mirror")).resolve()
 # Default clones the whole repo (GIT_ROOT), not just orchestration/ — the
@@ -48,6 +55,12 @@ MIRROR_PATH = Path(os.environ.get("CAUCE_MIRROR_PATH", APP_DIR / "_mirror")).res
 # for task branches (which touch product code) is meaningful, and because
 # orchestration/ alone isn't a git repository to clone from.
 REPO_URL = os.environ.get("CAUCE_REPO_URL", str(GIT_ROOT))
+
+# Where the read-only `git log` calls run. Internal mode: the private mirror
+# clone (so watching never touches anyone's working checkout). External
+# target mode: the target repo itself -- `git log` only reads, and it makes
+# the view live (no fetch lag), including unpushed local task branches.
+GIT_CWD = REPO_ROOT if EXTERNAL else MIRROR_PATH
 
 app = FastAPI(title="Cauce Boss Dashboard")
 
@@ -98,7 +111,7 @@ def _refresh_mirror() -> None:
 
 def _last_commit_relative(branch: str) -> str | None:
     for ref in (f"origin/{branch}", branch):
-        result = _run_git(["log", "-1", "--format=%cr", ref], cwd=MIRROR_PATH)
+        result = _run_git(["log", "-1", "--format=%cr", ref], cwd=GIT_CWD)
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
     return None
@@ -108,7 +121,7 @@ def _recent_commits(branch: str, limit: int = 5) -> list[dict[str, str]]:
     for ref in (f"origin/{branch}", branch):
         result = _run_git(
             ["log", f"-{limit}", "--format=%h|%cr|%s", ref],
-            cwd=MIRROR_PATH,
+            cwd=GIT_CWD,
         )
         if result.returncode == 0 and result.stdout.strip():
             commits = []
@@ -123,8 +136,11 @@ def _recent_commits(branch: str, limit: int = 5) -> list[dict[str, str]]:
 @app.get("/api/state")
 def get_state() -> JSONResponse:
     try:
-        _refresh_mirror()
-        data = load_tasks(MIRROR_PATH / "orchestration" / "tasks.yaml")
+        if EXTERNAL:
+            data = load_tasks()  # the local board file, re-read on every poll
+        else:
+            _refresh_mirror()
+            data = load_tasks(MIRROR_PATH / "orchestration" / "tasks.yaml")
     except CauceError as exc:
         # A monitor that can't reach git should say so plainly, not crash.
         return JSONResponse(status_code=503, content={"error": str(exc)})
@@ -160,6 +176,7 @@ def get_state() -> JSONResponse:
 
     return JSONResponse(
         {
+            "target": REPO_ROOT.name if EXTERNAL else None,
             "percent_complete": percent_complete,
             "total": total,
             "done_count": done_count,
