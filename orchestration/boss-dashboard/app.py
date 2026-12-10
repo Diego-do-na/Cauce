@@ -46,8 +46,10 @@ from common import (  # noqa: E402
     CauceError,
     dependencies_satisfied,
     load_tasks,
+    read_dotenv,
     tasks_by_id,
 )
+import router  # noqa: E402
 
 MIRROR_PATH = Path(os.environ.get("CAUCE_MIRROR_PATH", APP_DIR / "_mirror")).resolve()
 # Default clones the whole repo (GIT_ROOT), not just orchestration/ — the
@@ -117,6 +119,21 @@ def _last_commit_relative(branch: str) -> str | None:
     return None
 
 
+def _last_own_commit(branch: str) -> str | None:
+    """Relative time of the newest commit that is on `branch` but not on the
+    base branch: "no commits yet" really means the agent has not committed,
+    instead of echoing main's last commit."""
+    for base in ("origin/main", "main", "origin/master", "master"):
+        if _run_git(["rev-parse", "--verify", "--quiet", base], cwd=GIT_CWD).returncode != 0:
+            continue
+        for ref in (f"origin/{branch}", branch):
+            result = _run_git(["log", "-1", "--format=%cr", f"{base}..{ref}"], cwd=GIT_CWD)
+            if result.returncode == 0:
+                return result.stdout.strip() or None
+        return None
+    return _last_commit_relative(branch)
+
+
 def _recent_commits(branch: str, limit: int = 5) -> list[dict[str, str]]:
     for ref in (f"origin/{branch}", branch):
         result = _run_git(
@@ -133,6 +150,110 @@ def _recent_commits(branch: str, limit: int = 5) -> list[dict[str, str]]:
     return []
 
 
+def _minutes_since(iso: Any) -> float | None:
+    from datetime import datetime, timezone
+    try:
+        start = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return None
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    return round((datetime.now(timezone.utc) - start).total_seconds() / 60, 1)
+
+
+def _insights(data: dict[str, Any]) -> dict[str, Any]:
+    """Everything the v2 UI shows beyond the raw columns: agent lanes, the
+    router's next pick per agent, and simple throughput stats. Pure reads."""
+    import shutil
+
+    tasks: list[dict[str, Any]] = data.get("tasks", [])
+    by_id = tasks_by_id(data)
+    profiles = router.load_profiles()
+    dotenv = read_dotenv()
+    unlocks = router.unlock_counts(data)
+
+    lanes = []
+    for t in tasks:
+        if t.get("status") != "claimed":
+            continue
+        agent = t.get("agent") or router.agent_of(t.get("owner")) or "human"
+        settings = router.launch_settings(agent, t, profiles, dotenv) if agent != "human" else {}
+        branch = t.get("branch")
+        lanes.append({
+            "id": t["id"],
+            "title": t.get("title"),
+            "owner": t.get("owner"),
+            "agent": agent,
+            "tier": router.effective_tier(t),
+            "kind": router.task_kind(t),
+            "model": settings.get("model") or "",
+            "effort": settings.get("effort") or "",
+            "elapsed_min": _minutes_since(t.get("claimed_at")),
+            "last_commit": _last_own_commit(branch) if branch else None,
+            "attempts": int(t.get("attempts") or 0),
+            "scope": t.get("scope") or [],
+            "unlocks": unlocks.get(t["id"], 0),
+        })
+
+    installed = [a for a in profiles["agents"] if shutil.which(a)]
+    agents = installed or list(profiles["agents"])
+    busy = {lane["agent"] for lane in lanes}
+    next_up = []
+    for agent in agents:
+        ranked, blocked = router.rank_candidates(data, f"preview-{agent}", profiles)
+        entry: dict[str, Any] = {"agent": agent, "busy": agent in busy, "installed": agent in installed}
+        if ranked:
+            best = ranked[0]
+            s = router.launch_settings(agent, best["task"], profiles, dotenv)
+            entry.update({
+                "task_id": best["task"]["id"],
+                "title": best["task"].get("title"),
+                "score": best["score"],
+                "reasons": best["reasons"],
+                "tier": best["tier"],
+                "kind": best["kind"],
+                "model": s["model"],
+                "effort": s["effort"],
+            })
+        else:
+            entry["blocked"] = blocked[:4]
+        next_up.append(entry)
+
+    done = [t for t in tasks if t.get("status") == "done"]
+    durations = [d for d in (router._minutes(t) for t in done) if d]
+    per_agent: dict[str, dict[str, Any]] = {}
+    for t in done:
+        agent = t.get("agent") or router.agent_of(t.get("owner")) or "human"
+        row = per_agent.setdefault(agent, {"agent": agent, "done": 0, "minutes": []})
+        row["done"] += 1
+        mins = router._minutes(t)
+        if mins:
+            row["minutes"].append(mins)
+    agent_stats = []
+    for row in per_agent.values():
+        mins = row.pop("minutes")
+        row["avg_min"] = round(sum(mins) / len(mins), 1) if mins else None
+        agent_stats.append(row)
+    agent_stats.sort(key=lambda r: -r["done"])
+
+    recent = [t for t in done if (_minutes_since(t.get("done_at")) or 1e9) <= 60]
+    ready = [t for t in tasks if t.get("status") == "todo" and dependencies_satisfied(t, by_id)]
+    return {
+        "lanes": lanes,
+        "next_up": next_up,
+        "router_mode": router.router_mode(),
+        "stats": {
+            "ready": len(ready),
+            "blocked": sum(1 for t in tasks if t.get("status") == "todo") - len(ready),
+            "in_progress": len(lanes),
+            "done_last_hour": len(recent),
+            "avg_task_min": round(sum(durations) / len(durations), 1) if durations else None,
+            "failed_attempts": sum(int(t.get("attempts") or 0) for t in tasks),
+            "per_agent": agent_stats,
+        },
+    }
+
+
 @app.get("/api/state")
 def get_state() -> JSONResponse:
     try:
@@ -147,6 +268,7 @@ def get_state() -> JSONResponse:
 
     tasks: list[dict[str, Any]] = data.get("tasks", [])
     by_id = tasks_by_id(data)
+    unlocks = router.unlock_counts(data)
     total = len(tasks)
     done_count = sum(1 for t in tasks if t.get("status") == "done")
     percent_complete = round((done_count / total) * 100, 1) if total else 0.0
@@ -158,10 +280,14 @@ def get_state() -> JSONResponse:
         status = task.get("status", "todo")
         entry = dict(task)
         entry["ready"] = status == "todo" and dependencies_satisfied(task, by_id)
+        entry["kind"] = router.task_kind(task)
+        entry["tier"] = router.effective_tier(task)
+        entry["unlocks"] = unlocks.get(task["id"], 0)
+        entry["waiting_on"] = [d for d in task.get("depends_on") or [] if (by_id.get(d) or {}).get("status") != "done"]
         columns.setdefault(status, []).append(entry)
 
         branch = task.get("branch")
-        if branch and status in ("claimed", "done"):
+        if branch and status == "claimed":
             activity.append(
                 {
                     "task_id": task["id"],
@@ -169,10 +295,15 @@ def get_state() -> JSONResponse:
                     "owner": task.get("owner"),
                     "branch": branch,
                     "status": status,
-                    "last_commit": _last_commit_relative(branch),
+                    "last_commit": _last_own_commit(branch),
                     "recent_commits": _recent_commits(branch),
                 }
             )
+
+    try:
+        insights = _insights(data)
+    except Exception as exc:  # noqa: BLE001 - the board must render even if insights break
+        insights = {"insights_error": str(exc)}
 
     return JSONResponse(
         {
@@ -182,8 +313,36 @@ def get_state() -> JSONResponse:
             "done_count": done_count,
             "columns": columns,
             "activity": activity,
+            **insights,
         }
     )
+
+
+@app.get("/api/task/{task_id}")
+def get_task(task_id: str) -> JSONResponse:
+    """Full detail for the side panel: the task, its handoff, recent commits
+    on its branch, and the exact prompt an agent would get right now."""
+    from prompt import build_prompt  # noqa: PLC0415
+
+    try:
+        data = load_tasks() if EXTERNAL else load_tasks(MIRROR_PATH / "orchestration" / "tasks.yaml")
+    except CauceError as exc:
+        return JSONResponse(status_code=503, content={"error": str(exc)})
+    by_id = tasks_by_id(data)
+    task = by_id.get(task_id)
+    if task is None:
+        return JSONResponse(status_code=404, content={"error": f"no task {task_id}"})
+    branch = task.get("branch")
+    return JSONResponse({
+        "task": task,
+        "kind": router.task_kind(task),
+        "tier": router.effective_tier(task),
+        "base_tier": router.base_tier(task),
+        "unlocks": router.unlock_counts(data).get(task_id, 0),
+        "dependents": [t["id"] for t in data.get("tasks", []) if task_id in (t.get("depends_on") or [])],
+        "commits": _recent_commits(branch, limit=8) if branch and task.get("status") != "done" else [],
+        "prompt": build_prompt(task, data) if task.get("status") != "done" else "",
+    })
 
 
 @app.get("/")

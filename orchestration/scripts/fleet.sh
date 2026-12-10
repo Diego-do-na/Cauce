@@ -74,6 +74,16 @@ if [ "${#AGENTS[@]}" -eq 0 ]; then
   exit 1
 fi
 
+# Refuse to start a fleet on a board that can never finish (cycles, broken
+# depends_on, empty scopes). Warnings are printed but do not block.
+if ! ( cd "$CAUCE_HOME" && { [ -d .venv ] && source .venv/bin/activate; true; } && python scripts/validate_board.py ); then
+  echo "error: fix the board errors above before starting the fleet (or run autopilot.sh by hand)." >&2
+  exit 1
+fi
+echo ""
+( cd "$CAUCE_HOME" && { [ -d .venv ] && source .venv/bin/activate; true; } && python scripts/router.py preview --owner "$BASE_OWNER" --agents "${AGENTS[@]}" ) || true
+echo ""
+
 if [ "${#AGENTS[@]}" -eq 1 ]; then
   echo "Only one agent CLI available (${AGENTS[0]}) — running a single autopilot loop, nothing to parallelize."
   exec "$CAUCE_HOME/scripts/autopilot.sh" "${BASE_OWNER}-${AGENTS[0]}" "${AGENTS[0]}"

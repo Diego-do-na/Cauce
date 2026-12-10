@@ -7,16 +7,17 @@ Usage:
 
 Algorithm:
     1. git pull.
-    2. Among tasks with status=todo whose depends_on are all done, take
-       the first one (file order) that this owner's agent may take (the
-       optional `agents` list) and whose `scope` doesn't overlap any task
-       currently status=claimed. Blocked candidates are skipped; if every
-       candidate is blocked, abort with a clear error listing why.
-    4. Set owner/status/claimed_at and push. If the push is rejected
-       because someone else claimed first, pull --rebase and restart the
-       whole search from scratch (up to 5 attempts) — the "first eligible
-       task" may have changed.
-    5. On success, create a worktree at ../task-<id> on a new branch
+    2. Among tasks with status=todo whose depends_on are all done, that
+       this owner's agent may take (the optional `agents` list) and whose
+       `scope` doesn't overlap any task currently status=claimed, take the
+       one router.py ranks highest for this agent (critical path first,
+       then agent strengths, cost fit and history; CAUCE_ROUTER=fifo means
+       plain file order). If every candidate is blocked, abort with a
+       clear error listing why.
+    3. Set owner/agent/status/claimed_at/route and push. If the push is
+       rejected because someone else claimed first, pull --rebase and
+       restart the whole search from scratch (up to 5 attempts).
+    4. On success, create a worktree at ../task-<id> on a new branch
        task/<id>, print the task details, and notify Discord.
 """
 
@@ -44,28 +45,12 @@ from common import (
     tasks_by_id,
 )
 from notify_discord import notify
+from prompt import HANDOFF_FILE
 
 
-KNOWN_AGENTS = ("cursor-agent", "copilot", "claude", "cursor", "muse", "agy")
-
-
-def agent_of(owner: str) -> str | None:
-    """The agent a loop runs, from its owner name (`<owner>-<agent>`, as fleet.sh and
-    autopilot.sh name them). None for a plain human owner."""
-    for name in KNOWN_AGENTS:  # longest names first, so "cursor-agent" wins over "cursor"
-        if owner.endswith("-" + name):
-            return "cursor-agent" if name == "cursor" else name
-    return None
-
-
-def agent_allowed(task: dict[str, Any], owner: str) -> bool:
-    """A task may list the agents allowed to take it (`agents`). Empty = anyone.
-    "human" in the list means a plain human owner (no agent suffix) may take it."""
-    allowed = task.get("agents") or []
-    if not allowed:
-        return True
-    agent = agent_of(owner)
-    return (agent or "human") in allowed
+# Agent identity and allow-lists live in router.py now (one definition,
+# shared with the dashboard); re-exported here for older imports.
+from router import agent_allowed, agent_of, rank_candidates, router_mode  # noqa: E402,F401
 
 
 def _eligible_tasks(data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -77,32 +62,31 @@ def _eligible_tasks(data: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def _find_eligible_task(data: dict[str, Any]) -> dict[str, Any] | None:
-    eligible = _eligible_tasks(data)
-    return eligible[0] if eligible else None
-
-
 def pick_task(data: dict[str, Any], owner: str) -> dict[str, Any]:
-    """First eligible task (file order) this owner's agent may take and whose scope does
-    not overlap any claimed task. Conflicting candidates are skipped, not fatal: with many
-    small tasks, one busy file must not stall every loop. Raises CauceError when nothing fits."""
-    eligible = _eligible_tasks(data)
-    if not eligible:
+    """The task this owner's agent should take next, chosen by router.py
+    (critical path, agent strengths, cost fit, history; see its docstring).
+    Hard rules are unchanged: only todo tasks with every dependency done,
+    allowed for this agent, whose scope does not overlap a claimed task.
+    CAUCE_ROUTER=fifo restores plain file order. Raises CauceError when
+    nothing fits."""
+    if not _eligible_tasks(data):
         raise CauceError("no eligible task: nothing is status=todo with all dependencies done")
-    claimed = [t for t in data.get("tasks", []) if t.get("status") == "claimed"]
-    blocked: list[str] = []
-    for candidate in eligible:
-        if not agent_allowed(candidate, owner):
-            blocked.append(f"{candidate['id']} (agents: {candidate.get('agents')})")
-            continue
-        conflict = find_scope_conflict(candidate.get("scope") or [], claimed)
-        if conflict is not None:
-            blocked.append(f"{candidate['id']} (scope overlaps claimed {conflict['id']})")
-            continue
-        return candidate
-    raise CauceError(
-        f"no eligible task for {owner!r}: every candidate is blocked: " + "; ".join(blocked)
-    )
+    ranked, blocked = rank_candidates(data, owner)
+    if not ranked:
+        raise CauceError(
+            f"no eligible task for {owner!r}: every candidate is blocked: " + "; ".join(blocked)
+        )
+    best = ranked[0]
+    task = best["task"]
+    task["_route"] = {
+        "mode": router_mode(),
+        "score": best["score"],
+        "reasons": best["reasons"],
+        "tier": best["tier"],
+        "kind": best["kind"],
+        "alternatives": [e["task"]["id"] for e in ranked[1:4]],
+    }
+    return task
 
 
 def claim_next_task(owner: str, max_attempts: int = 5) -> dict[str, Any]:
@@ -118,18 +102,57 @@ def claim_next_task(owner: str, max_attempts: int = 5) -> dict[str, Any]:
         candidate["status"] = "claimed"
         candidate["branch"] = f"task/{candidate['id']}"
         candidate["claimed_at"] = now_iso()
+        candidate["agent"] = agent_of(owner) or "human"
+        route = candidate.pop("_route", None) or {}
+        candidate["route"] = {k: route[k] for k in ("mode", "score", "tier", "kind", "reasons") if k in route}
         claimed_holder["task"] = dict(candidate)
+        claimed_holder["task"]["_alternatives"] = route.get("alternatives", [])
         return data
 
     push_tasks_with_retry(mutate, commit_message=f"chore(tasks): {owner} claims a task", max_attempts=max_attempts)
     return claimed_holder["task"]
 
 
+def _ensure_handoff_ignored() -> None:
+    """Agents write .cauce-handoff.md in their worktree root (prompt.py asks
+    them to). List it in the repo's shared info/exclude so it can never be
+    committed by accident; this touches no tracked file."""
+    common_dir = run_git(["rev-parse", "--git-common-dir"], check=False).stdout.strip()
+    if not common_dir:
+        return
+    exclude = Path(common_dir)
+    if not exclude.is_absolute():
+        exclude = REPO_ROOT / exclude
+    exclude = exclude / "info" / "exclude"
+    try:
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        current = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        if HANDOFF_FILE not in current.split():
+            with open(exclude, "a", encoding="utf-8") as f:
+                f.write(("" if current.endswith("\n") or not current else "\n") + HANDOFF_FILE + "\n")
+    except OSError:
+        pass  # cosmetic safety net only; never block a claim on it
+
+
 def create_worktree(task_id: str) -> Path:
+    """New worktree on task/<id> from the base branch. If the task was
+    released earlier (task_event.py release), its worktree and/or branch
+    may still exist: reuse them so the next agent resumes the committed
+    work instead of failing or starting over."""
+    _ensure_handoff_ignored()
     branch = f"task/{task_id}"
     worktree_path = task_worktree_path(task_id)
     if worktree_path.exists():
-        raise CauceError(f"worktree path already exists: {worktree_path}")
+        head = run_git(["-C", str(worktree_path), "rev-parse", "--abbrev-ref", "HEAD"], check=False)
+        if head.returncode == 0 and head.stdout.strip() == branch:
+            print(f"(resuming existing worktree {worktree_path} on {branch})")
+            return worktree_path
+        raise CauceError(f"worktree path already exists and is not on {branch}: {worktree_path}")
+    branch_exists = run_git(["rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], check=False).returncode == 0
+    if branch_exists:
+        run_git(["worktree", "add", str(worktree_path), branch])
+        print(f"(resuming existing branch {branch} in a fresh worktree)")
+        return worktree_path
     args = ["worktree", "add", str(worktree_path), "-b", branch]
     if EXTERNAL:
         # The user's own checkout may be sitting on any branch: always start
@@ -162,7 +185,15 @@ def main() -> None:
     print(f"Claimed {task['id']}: {task['title']}")
     print(f"  description:     {task['description']}")
     print(f"  scope:           {task['scope']}")
-    print(f"  suggested_model: {task['suggested_model']}")
+    print(f"  suggested_model: {task.get('suggested_model') or ''}")
+    route = task.get("route") or {}
+    if route:
+        print(f"  route:           {route.get('kind')}, {route.get('tier')} tier, score {route.get('score')}"
+              f" ({route.get('mode')})")
+        if route.get("reasons"):
+            print(f"  why:             {'; '.join(route['reasons'])}")
+        if task.get("_alternatives"):
+            print(f"  next best:       {', '.join(task['_alternatives'])}")
     print(f"  worktree:        {worktree_path}")
 
     notify("claimed", task, owner)

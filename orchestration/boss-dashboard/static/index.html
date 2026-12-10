@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cauce — Boss Dashboard</title>
+<title>Cauce</title>
 <style>
-  /* ---- shared Cauce design tokens (kept identical in model-requester) ---- */
   :root {
     --bg: #0b0d10;
     --surface: #14171b;
     --surface-2: #1b1f24;
+    --surface-3: #22272e;
     --border: rgba(255,255,255,0.08);
     --border-strong: rgba(255,255,255,0.16);
     --text: #e8eaed;
@@ -18,199 +18,376 @@
     --accent: #4d8dff;
     --accent-dim: rgba(77,141,255,0.14);
     --accent-strong: #6ea1ff;
+    --green: #3ecf8e;
+    --green-dim: rgba(62,207,142,0.13);
+    --amber: #f5b14c;
+    --amber-dim: rgba(245,177,76,0.13);
+    --red: #ff6b6b;
+    --red-dim: rgba(255,107,107,0.12);
     --radius: 10px;
     --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif;
     --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; padding: 0; }
-  body {
-    background: var(--bg);
-    color: var(--text);
-    font-family: var(--font-sans);
-    font-size: 14px;
-    line-height: 1.5;
-  }
-  .page { max-width: 1180px; margin: 0 auto; padding: 32px 24px 64px; }
+  body { background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; }
+  .page { max-width: 1320px; margin: 0 auto; padding: 28px 24px 64px; }
+  button { font: inherit; color: inherit; }
 
-  header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 24px; }
-  header h1 { font-size: 18px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
-  header .subtitle { color: var(--text-faint); font-size: 12.5px; }
-  .status-dot { display:inline-block; width:6px; height:6px; border-radius:50%; margin-right:6px; background: var(--text-faint); }
-  .status-dot.live { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: baseline; gap: 10px; }
+  .brand h1 { font-size: 19px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
+  .brand .target { color: var(--text-dim); font-weight: 400; }
+  .head-right { display: flex; align-items: center; gap: 10px; color: var(--text-faint); font-size: 12.5px; }
+  .chip { font-size: 11px; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); background: var(--surface); white-space: nowrap; }
+  .chip.accent { color: var(--accent-strong); border-color: var(--accent-dim); background: var(--accent-dim); }
+  .status-dot { display:inline-block; width:7px; height:7px; border-radius:50%; background: var(--text-faint); }
+  .status-dot.live { background: var(--green); box-shadow: 0 0 0 3px var(--green-dim); }
+  #search { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; color: var(--text); width: 200px; outline: none; }
+  #search:focus { border-color: var(--accent); }
 
-  /* progress bar */
-  .progress-wrap { margin-bottom: 28px; }
-  .progress-meta { display:flex; justify-content:space-between; font-size:12.5px; color: var(--text-dim); margin-bottom: 6px; }
-  .progress-track { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; border: 1px solid var(--border); }
-  .progress-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 420ms cubic-bezier(0.16,1,0.3,1); }
+  .kpis { display: grid; grid-template-columns: 2fr repeat(5, 1fr); gap: 12px; margin-bottom: 24px; }
+  .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+  .kpi .label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); }
+  .kpi .value { font-size: 22px; font-weight: 600; letter-spacing: -0.02em; margin-top: 2px; }
+  .kpi .value small { font-size: 12px; color: var(--text-faint); font-weight: 400; margin-left: 4px; }
+  .progress-track { height: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; margin-top: 8px; }
+  .progress-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--green)); border-radius: 999px; transition: width 420ms cubic-bezier(0.16,1,0.3,1); }
 
-  .board { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-bottom: 32px; }
-  .column { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px; min-height: 120px; }
-  .column-head { display:flex; align-items:center; justify-content:space-between; margin-bottom: 12px; padding: 0 2px; }
-  .column-head h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); font-weight: 600; margin: 0; }
+  h2.section { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); font-weight: 600; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  h2.section .hint { text-transform: none; letter-spacing: 0; color: var(--text-faint); font-weight: 400; }
+
+  .agents { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-bottom: 26px; }
+  .agent { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-height: 128px; }
+  .agent.working { border-color: rgba(77,141,255,0.35); }
+  .agent.stale { border-color: rgba(245,177,76,0.45); }
+  .agent-head { display: flex; justify-content: space-between; align-items: center; }
+  .agent-name { font-family: var(--font-mono); font-size: 13px; font-weight: 600; }
+  .agent-state { font-size: 11px; padding: 1px 8px; border-radius: 999px; }
+  .agent-state.working { color: var(--accent-strong); background: var(--accent-dim); }
+  .agent-state.idle { color: var(--green); background: var(--green-dim); }
+  .agent-state.stale { color: var(--amber); background: var(--amber-dim); }
+  .agent-state.off { color: var(--text-faint); background: var(--surface-2); }
+  .agent-task { font-size: 13px; cursor: pointer; }
+  .agent-task:hover { color: var(--accent-strong); }
+  .agent-meta { font-size: 11.5px; color: var(--text-faint); display: flex; gap: 6px; flex-wrap: wrap; }
+  .agent-why { font-size: 11px; color: var(--text-faint); border-top: 1px solid var(--border); padding-top: 6px; margin-top: auto; }
+  .agent-why b { color: var(--text-dim); font-weight: 500; }
+
+  .board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 26px; }
+  .column { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; min-height: 120px; max-height: 620px; overflow-y: auto; }
+  .column-head { display:flex; align-items:center; justify-content:space-between; margin-bottom: 10px; padding: 0 2px; position: sticky; top: -12px; background: var(--surface); padding-top: 4px; padding-bottom: 4px; z-index: 1; }
+  .column-head h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); font-weight: 600; margin: 0; }
   .column-count { font-size: 11px; color: var(--text-faint); background: var(--surface-2); border-radius: 999px; padding: 1px 8px; }
 
-  .card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; }
+  .card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; margin-bottom: 8px; cursor: pointer; transition: border-color 120ms, transform 120ms; }
+  .card:hover { border-color: var(--border-strong); transform: translateY(-1px); }
   .card:last-child { margin-bottom: 0; }
   .card.claimed { border-left: 2px solid var(--accent); }
-  .card.done { opacity: 0.6; }
-  .card.ready { border-color: var(--border-strong); }
-  .card-title { font-size: 13px; font-weight: 500; margin-bottom: 4px; }
-  .card-meta { font-size: 11.5px; color: var(--text-faint); display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
-  .pill { font-size: 10.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); }
-  .pill.model { font-family: var(--font-mono); }
-  .pill.ready { color: var(--accent-strong); border-color: var(--accent-dim); background: var(--accent-dim); }
+  .card.ready { border-left: 2px solid var(--green); }
+  .card.done { opacity: 0.55; }
+  .card.retry { border-left: 2px solid var(--amber); }
+  .card-title { font-size: 13px; font-weight: 500; margin-bottom: 5px; }
+  .card-title .tid { font-family: var(--font-mono); color: var(--text-faint); font-weight: 400; margin-right: 4px; }
+  .card-meta { font-size: 11px; color: var(--text-faint); display:flex; gap:5px; flex-wrap:wrap; align-items:center; }
+  .pill { font-size: 10.5px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); white-space: nowrap; }
+  .pill.mono { font-family: var(--font-mono); }
+  .pill.heavy { color: #c9a7ff; border-color: rgba(201,167,255,0.25); }
+  .pill.light { color: var(--text-faint); }
+  .pill.unlock { color: var(--green); border-color: var(--green-dim); background: var(--green-dim); }
+  .pill.warn { color: var(--amber); border-color: var(--amber-dim); background: var(--amber-dim); }
+  .pill.wait { color: var(--text-faint); border-style: dashed; }
   .empty-hint { color: var(--text-faint); font-size: 12px; padding: 8px 2px; }
 
-  .activity { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; }
-  .activity h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); font-weight: 600; margin: 0 0 12px; }
-  .activity-row { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+  .bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  td, th { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--border); }
+  th { font-size: 11px; color: var(--text-faint); font-weight: 500; text-transform: uppercase; letter-spacing: 0.05em; }
+  tr:last-child td { border-bottom: none; }
+  td.mono { font-family: var(--font-mono); font-size: 12px; }
+  .activity-row { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
   .activity-row:last-child { border-bottom: none; }
-  .activity-branch { font-family: var(--font-mono); font-size: 12px; color: var(--text-dim); }
-  .activity-when { color: var(--text-faint); font-size: 12px; white-space: nowrap; }
-  .owner-tag { color: var(--text-dim); }
+  .mono-dim { font-family: var(--font-mono); font-size: 12px; color: var(--text-dim); }
+  .faint { color: var(--text-faint); font-size: 12px; white-space: nowrap; }
 
-  .error-banner { background: rgba(255,90,90,0.08); border: 1px solid rgba(255,90,90,0.25); color: #ff9c9c; border-radius: 8px; padding: 10px 14px; margin-bottom: 20px; font-size: 13px; display:none; }
+  .error-banner { background: var(--red-dim); border: 1px solid rgba(255,107,107,0.25); color: #ff9c9c; border-radius: 8px; padding: 10px 14px; margin-bottom: 18px; font-size: 13px; display:none; }
   .error-banner.show { display:block; }
 
-  /* single, restrained micro-interaction reused across both apps */
+  /* detail drawer */
+  .scrim { position: fixed; inset: 0; background: rgba(0,0,0,0.45); opacity: 0; pointer-events: none; transition: opacity 160ms; z-index: 10; }
+  .scrim.open { opacity: 1; pointer-events: auto; }
+  .drawer { position: fixed; top: 0; right: 0; height: 100%; width: min(620px, 96vw); background: var(--surface); border-left: 1px solid var(--border-strong); transform: translateX(100%); transition: transform 220ms cubic-bezier(0.16,1,0.3,1); z-index: 11; overflow-y: auto; padding: 22px 24px 40px; }
+  .drawer.open { transform: translateX(0); }
+  .drawer h2 { font-size: 17px; margin: 0 0 4px; }
+  .drawer .close { position: absolute; top: 14px; right: 16px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 2px 10px; cursor: pointer; }
+  .drawer h4 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); margin: 18px 0 6px; font-weight: 600; }
+  .drawer p, .drawer li { color: var(--text-dim); font-size: 13px; }
+  .drawer ul { margin: 0; padding-left: 18px; }
+  .drawer pre { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font-family: var(--font-mono); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; color: var(--text-dim); max-height: 360px; overflow: auto; margin: 0; }
+  .drawer .row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .link { color: var(--accent-strong); cursor: pointer; font-family: var(--font-mono); }
+
   @keyframes cauce-enter { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
   .enter { animation: cauce-enter 220ms cubic-bezier(0.16,1,0.3,1); }
 
-  @media (max-width: 860px) {
-    .board { grid-template-columns: 1fr; }
-  }
+  @media (max-width: 1100px) { .board { grid-template-columns: repeat(2, 1fr); } .kpis { grid-template-columns: repeat(3, 1fr); } }
+  @media (max-width: 700px) { .board, .bottom { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, 1fr); } }
 </style>
 </head>
 <body>
-  <div class="page">
-    <header>
-      <div>
-        <h1>Cauce<span id="target-name" style="font-weight:400;opacity:.65"></span></h1>
-        <div class="subtitle"><span class="status-dot" id="status-dot"></span>boss dashboard · read-only</div>
-      </div>
-      <div class="subtitle" id="last-updated">—</div>
-    </header>
+<div class="page">
+  <header>
+    <div class="brand">
+      <h1>Cauce<span class="target" id="target-name"></span></h1>
+      <span class="chip accent" id="router-mode">router</span>
+    </div>
+    <div class="head-right">
+      <input id="search" placeholder="Filter tasks (id, title, owner)" autocomplete="off">
+      <span class="status-dot" id="status-dot"></span>
+      <span id="last-updated">connecting</span>
+    </div>
+  </header>
 
-    <div class="error-banner" id="error-banner"></div>
+  <div class="error-banner" id="error-banner"></div>
 
-    <div class="progress-wrap">
-      <div class="progress-meta">
-        <span id="progress-label">0 / 0 tasks done</span>
-        <span id="progress-percent">0%</span>
-      </div>
+  <div class="kpis">
+    <div class="kpi">
+      <div class="label">Progress</div>
+      <div class="value" id="k-progress">0%<small>0 / 0</small></div>
       <div class="progress-track"><div class="progress-fill" id="progress-fill" style="width:0%"></div></div>
     </div>
+    <div class="kpi"><div class="label">In progress</div><div class="value" id="k-progress-n">0</div></div>
+    <div class="kpi"><div class="label">Ready</div><div class="value" id="k-ready">0</div></div>
+    <div class="kpi"><div class="label">Blocked</div><div class="value" id="k-blocked">0</div></div>
+    <div class="kpi"><div class="label">Done last hour</div><div class="value" id="k-hour">0</div></div>
+    <div class="kpi"><div class="label">Avg per task</div><div class="value" id="k-avg">n/a</div></div>
+  </div>
 
-    <div class="board" id="board">
-      <div class="column" data-col="todo">
-        <div class="column-head"><h2>Todo</h2><span class="column-count" id="count-todo">0</span></div>
-        <div class="column-body" id="col-todo"></div>
-      </div>
-      <div class="column" data-col="claimed">
-        <div class="column-head"><h2>Claimed</h2><span class="column-count" id="count-claimed">0</span></div>
-        <div class="column-body" id="col-claimed"></div>
-      </div>
-      <div class="column" data-col="done">
-        <div class="column-head"><h2>Done</h2><span class="column-count" id="count-done">0</span></div>
-        <div class="column-body" id="col-done"></div>
-      </div>
+  <h2 class="section">Agents <span class="hint">what each one is doing, and what the router hands it next</span></h2>
+  <div class="agents" id="agents"><div class="empty-hint">Loading</div></div>
+
+  <h2 class="section">Board</h2>
+  <div class="board" id="board">
+    <div class="column"><div class="column-head"><h3>Ready</h3><span class="column-count" id="count-ready">0</span></div><div id="col-ready"></div></div>
+    <div class="column"><div class="column-head"><h3>Blocked</h3><span class="column-count" id="count-blocked">0</span></div><div id="col-blocked"></div></div>
+    <div class="column"><div class="column-head"><h3>In progress</h3><span class="column-count" id="count-claimed">0</span></div><div id="col-claimed"></div></div>
+    <div class="column"><div class="column-head"><h3>Done</h3><span class="column-count" id="count-done">0</span></div><div id="col-done"></div></div>
+  </div>
+
+  <div class="bottom">
+    <div class="panel">
+      <h2 class="section">Per agent</h2>
+      <div id="agent-stats"><div class="empty-hint">Nothing finished yet.</div></div>
     </div>
-
-    <div class="activity">
-      <h2>Activity — active branches</h2>
+    <div class="panel">
+      <h2 class="section">Active branches</h2>
       <div id="activity-list"><div class="empty-hint">No active branches yet.</div></div>
     </div>
   </div>
+</div>
+
+<div class="scrim" id="scrim"></div>
+<aside class="drawer" id="drawer"><button class="close" id="close">esc</button><div id="drawer-body"></div></aside>
 
 <script>
   const POLL_MS = 5000;
+  const STALE_MIN = 45;
   let lastSnapshot = null;
+  let state = null;
 
+  const $ = id => document.getElementById(id);
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   }
+  function mins(m) {
+    if (m == null) return "";
+    if (m < 60) return `${Math.round(m)}m`;
+    return `${Math.floor(m / 60)}h ${Math.round(m % 60)}m`;
+  }
+  function matches(t) {
+    const q = $("search").value.trim().toLowerCase();
+    if (!q) return true;
+    return [t.id, t.title, t.owner, t.kind, t.agent].some(v => String(v || "").toLowerCase().includes(q));
+  }
 
-  function renderCard(task) {
-    const classes = ["card", esc(task.status)];
-    if (task.ready) classes.push("ready");
+  function card(t) {
+    const cls = ["card", t.status];
+    if (t.ready) cls.push("ready");
+    if ((t.attempts || 0) > 0 && t.status !== "done") cls.push("retry");
     const pills = [];
-    if (task.suggested_model) pills.push(`<span class="pill model">${esc(task.suggested_model)}</span>`);
-    if (task.owner) pills.push(`<span class="pill">${esc(task.owner)}</span>`);
-    if (task.ready) pills.push(`<span class="pill ready">ready</span>`);
-    return `<div class="${classes.join(' ')}">
-      <div class="card-title">${esc(task.id)} — ${esc(task.title)}</div>
-      <div class="card-meta">${pills.join("")}</div>
-    </div>`;
+    if (t.kind) pills.push(`<span class="pill">${esc(t.kind)}</span>`);
+    if (t.tier) pills.push(`<span class="pill ${t.tier === "heavy" ? "heavy" : t.tier === "light" ? "light" : ""}">${esc(t.tier)}</span>`);
+    if (t.unlocks && t.status !== "done") pills.push(`<span class="pill unlock">unlocks ${t.unlocks}</span>`);
+    if ((t.attempts || 0) > 0 && t.status !== "done") pills.push(`<span class="pill warn">attempt ${t.attempts + 1}</span>`);
+    if (t.owner) pills.push(`<span class="pill mono">${esc(t.owner)}</span>`);
+    if (t.status === "todo" && !t.ready && (t.waiting_on || []).length) pills.push(`<span class="pill wait">waits ${esc(t.waiting_on.join(", "))}</span>`);
+    if (t.status === "done" && t.duration_min != null) pills.push(`<span class="pill">${mins(t.duration_min)}</span>`);
+    return `<div class="${cls.join(" ")}" data-id="${esc(t.id)}">
+      <div class="card-title"><span class="tid">${esc(t.id)}</span>${esc(t.title)}</div>
+      <div class="card-meta">${pills.join("")}</div></div>`;
   }
 
-  function renderColumn(elId, countId, tasks) {
-    const el = document.getElementById(elId);
-    document.getElementById(countId).textContent = tasks.length;
-    el.innerHTML = tasks.length ? tasks.map(renderCard).join("") : `<div class="empty-hint">Nothing here.</div>`;
+  function column(id, tasks, empty) {
+    const shown = tasks.filter(matches);
+    $("count-" + id).textContent = shown.length;
+    $("col-" + id).innerHTML = shown.length ? shown.map(card).join("") : `<div class="empty-hint">${empty}</div>`;
   }
 
-  function renderActivity(activity) {
-    const el = document.getElementById("activity-list");
-    if (!activity.length) {
-      el.innerHTML = `<div class="empty-hint">No active branches yet.</div>`;
-      return;
-    }
-    el.innerHTML = activity.map(a => `
-      <div class="activity-row">
-        <div>
-          <span class="activity-branch">${esc(a.branch)}</span>
-          &nbsp;·&nbsp;<span class="owner-tag">${esc(a.owner || "unassigned")}</span>
-          &nbsp;·&nbsp;${esc(a.title)}
-        </div>
-        <div class="activity-when">${esc(a.last_commit || "no commits yet")}</div>
-      </div>
-    `).join("");
+  function renderAgents(data) {
+    const lanesByAgent = {};
+    (data.lanes || []).forEach(l => (lanesByAgent[l.agent] = lanesByAgent[l.agent] || []).push(l));
+    const names = new Set([...(data.next_up || []).map(n => n.agent), ...Object.keys(lanesByAgent)]);
+    const nextBy = Object.fromEntries((data.next_up || []).map(n => [n.agent, n]));
+    if (!names.size) { $("agents").innerHTML = `<div class="empty-hint">No agents configured (orchestration/agents.yaml).</div>`; return; }
+    $("agents").innerHTML = [...names].map(name => {
+      const lanes = lanesByAgent[name] || [];
+      const next = nextBy[name] || {};
+      if (lanes.length) {
+        return lanes.map(l => {
+          const stale = (l.elapsed_min || 0) > STALE_MIN && !/second|minute/.test(l.last_commit || "");
+          const st = stale ? "stale" : "working";
+          return `<div class="agent ${st}">
+            <div class="agent-head"><span class="agent-name">${esc(name)}</span><span class="agent-state ${st}">${stale ? "check on it" : "working"} · ${mins(l.elapsed_min)}</span></div>
+            <div class="agent-task" data-id="${esc(l.id)}"><span class="tid mono-dim">${esc(l.id)}</span> ${esc(l.title)}</div>
+            <div class="agent-meta">
+              <span class="pill mono">${esc(l.model || "default model")}${l.effort ? " · " + esc(l.effort) : ""}</span>
+              <span class="pill">${esc(l.kind)}</span><span class="pill">${esc(l.tier)}</span>
+              ${l.attempts ? `<span class="pill warn">attempt ${l.attempts + 1}</span>` : ""}
+              ${l.unlocks ? `<span class="pill unlock">unlocks ${l.unlocks}</span>` : ""}
+            </div>
+            <div class="agent-why">last commit <b>${esc(l.last_commit || "none yet")}</b> · owner ${esc(l.owner)}</div>
+          </div>`;
+        }).join("");
+      }
+      if (!next.installed && next.installed !== undefined && !next.task_id) {
+        return `<div class="agent"><div class="agent-head"><span class="agent-name">${esc(name)}</span><span class="agent-state off">not installed</span></div></div>`;
+      }
+      if (!next.task_id) {
+        return `<div class="agent"><div class="agent-head"><span class="agent-name">${esc(name)}</span><span class="agent-state off">nothing to take</span></div>
+          <div class="agent-why">${esc((next.blocked || []).join("; ") || "every eligible task is taken or waiting")}</div></div>`;
+      }
+      return `<div class="agent">
+        <div class="agent-head"><span class="agent-name">${esc(name)}</span><span class="agent-state idle">next up</span></div>
+        <div class="agent-task" data-id="${esc(next.task_id)}"><span class="tid mono-dim">${esc(next.task_id)}</span> ${esc(next.title)}</div>
+        <div class="agent-meta"><span class="pill mono">${esc(next.model || "default model")}${next.effort ? " · " + esc(next.effort) : ""}</span>
+          <span class="pill">${esc(next.kind)}</span><span class="pill">${esc(next.tier)}</span></div>
+        <div class="agent-why"><b>why</b> ${esc((next.reasons || []).join(" · ") || "only option")}</div>
+      </div>`;
+    }).join("");
+  }
+
+  function renderStats(data) {
+    const rows = ((data.stats || {}).per_agent || []);
+    $("agent-stats").innerHTML = rows.length ? `<table><tr><th>Agent</th><th>Done</th><th>Avg time</th></tr>${
+      rows.map(r => `<tr><td class="mono">${esc(r.agent)}</td><td>${r.done}</td><td>${r.avg_min != null ? mins(r.avg_min) : "n/a"}</td></tr>`).join("")
+    }</table>` : `<div class="empty-hint">Nothing finished yet.</div>`;
+    const act = data.activity || [];
+    $("activity-list").innerHTML = act.length ? act.map(a => `<div class="activity-row">
+        <div><span class="mono-dim">${esc(a.branch)}</span> · ${esc(a.title)}</div>
+        <div class="faint">${esc(a.last_commit || "no commits yet")}</div></div>`).join("")
+      : `<div class="empty-hint">No active branches yet.</div>`;
+  }
+
+  function render(data) {
+    const cols = data.columns || {};
+    const todo = cols.todo || [];
+    const st = data.stats || {};
+    $("target-name").textContent = data.target ? ` · ${data.target}` : "";
+    document.title = data.target ? `Cauce · ${data.target}` : "Cauce";
+    $("router-mode").textContent = data.router_mode === "fifo" ? "fifo mode" : "smart router";
+    $("k-progress").innerHTML = `${data.percent_complete}%<small>${data.done_count} / ${data.total}</small>`;
+    $("progress-fill").style.width = `${data.percent_complete}%`;
+    $("k-progress-n").textContent = st.in_progress ?? (cols.claimed || []).length;
+    $("k-ready").textContent = st.ready ?? todo.filter(t => t.ready).length;
+    $("k-blocked").textContent = st.blocked ?? todo.filter(t => !t.ready).length;
+    $("k-hour").textContent = st.done_last_hour ?? 0;
+    $("k-avg").textContent = st.avg_task_min != null ? mins(st.avg_task_min) : "n/a";
+
+    const ready = todo.filter(t => t.ready).sort((a, b) => (b.unlocks || 0) - (a.unlocks || 0));
+    column("ready", ready, "Nothing ready.");
+    column("blocked", todo.filter(t => !t.ready), "Nothing blocked.");
+    column("claimed", cols.claimed || [], "Nobody working.");
+    column("done", (cols.done || []).slice().reverse(), "Nothing done yet.");
+    renderAgents(data);
+    renderStats(data);
+    if (data.insights_error) showError("Insights unavailable: " + data.insights_error);
   }
 
   function showError(msg) {
-    const el = document.getElementById("error-banner");
+    const el = $("error-banner");
     if (!msg) { el.classList.remove("show"); el.textContent = ""; return; }
-    el.textContent = msg;
-    el.classList.add("show");
+    el.textContent = msg; el.classList.add("show");
   }
 
   async function refresh() {
-    const dot = document.getElementById("status-dot");
     try {
       const res = await fetch("/api/state");
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "unknown error");
-
       showError(null);
-      dot.classList.add("live");
-
-      const snapshot = JSON.stringify(data);
-      const changed = snapshot !== lastSnapshot;
-      lastSnapshot = snapshot;
-
-      document.getElementById("target-name").textContent = data.target ? ` · ${data.target}` : "";
-      document.title = data.target ? `Cauce — ${data.target}` : "Cauce — Boss Dashboard";
-      document.getElementById("progress-label").textContent = `${data.done_count} / ${data.total} tasks done`;
-      document.getElementById("progress-percent").textContent = `${data.percent_complete}%`;
-      document.getElementById("progress-fill").style.width = `${data.percent_complete}%`;
-
-      renderColumn("col-todo", "count-todo", data.columns.todo || []);
-      renderColumn("col-claimed", "count-claimed", data.columns.claimed || []);
-      renderColumn("col-done", "count-done", data.columns.done || []);
-      renderActivity(data.activity || []);
-
-      if (changed) {
-        const board = document.getElementById("board");
-        board.classList.remove("enter"); void board.offsetWidth; board.classList.add("enter");
+      $("status-dot").classList.add("live");
+      const snap = JSON.stringify(data);
+      if (snap !== lastSnapshot) {
+        lastSnapshot = snap; state = data; render(data);
+        const b = $("board"); b.classList.remove("enter"); void b.offsetWidth; b.classList.add("enter");
       }
-      document.getElementById("last-updated").textContent = "updated " + new Date().toLocaleTimeString();
+      $("last-updated").textContent = "updated " + new Date().toLocaleTimeString();
     } catch (err) {
-      dot.classList.remove("live");
+      $("status-dot").classList.remove("live");
       showError("Could not reach the dashboard backend: " + err.message);
     }
   }
+
+  async function openTask(id) {
+    $("drawer-body").innerHTML = `<div class="empty-hint">Loading ${esc(id)}</div>`;
+    $("drawer").classList.add("open"); $("scrim").classList.add("open");
+    try {
+      const res = await fetch("/api/task/" + encodeURIComponent(id));
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || "error");
+      const t = d.task, h = t.handoff || {};
+      const deps = (t.depends_on || []).map(x => `<span class="link" data-id="${esc(x)}">${esc(x)}</span>`).join(", ") || "none";
+      const dependents = (d.dependents || []).map(x => `<span class="link" data-id="${esc(x)}">${esc(x)}</span>`).join(", ") || "none";
+      $("drawer-body").innerHTML = `
+        <div class="mono-dim">${esc(t.id)} · ${esc(t.status)}${t.owner ? " · " + esc(t.owner) : ""}</div>
+        <h2>${esc(t.title)}</h2>
+        <div class="row">
+          <span class="pill">${esc(d.kind)}</span>
+          <span class="pill">${esc(d.tier)}${d.tier !== d.base_tier ? " (escalated from " + esc(d.base_tier) + ")" : ""}</span>
+          ${d.unlocks ? `<span class="pill unlock">unlocks ${d.unlocks}</span>` : ""}
+          ${t.suggested_model ? `<span class="pill mono">${esc(t.suggested_model)}</span>` : ""}
+          ${(t.agents || []).length ? `<span class="pill">agents: ${esc(t.agents.join(", "))}</span>` : ""}
+        </div>
+        <h4>Description</h4><p style="white-space:pre-wrap">${esc(t.description)}</p>
+        <h4>Scope</h4><ul>${(t.scope || []).map(s => `<li class="mono-dim">${esc(s)}</li>`).join("")}</ul>
+        <h4>Depends on</h4><p>${deps}</p>
+        <h4>Unblocks</h4><p>${dependents}</p>
+        ${t.route ? `<h4>Why it was routed here</h4><p>${esc((t.route.reasons || []).join(" · "))} (score ${esc(t.route.score)})</p>` : ""}
+        ${t.last_failure ? `<h4>Last failure</h4><pre>${esc(t.last_failure)}</pre>` : ""}
+        ${(h.files || []).length || h.notes ? `<h4>Handoff</h4>
+          ${(h.files || []).length ? `<p>${h.files.length} files: <span class="mono-dim">${esc(h.files.slice(0, 15).join(", "))}</span></p>` : ""}
+          ${(h.commits || []).length ? `<ul>${h.commits.map(c => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+          ${h.notes ? `<pre>${esc(h.notes)}</pre>` : ""}` : ""}
+        ${(d.commits || []).length ? `<h4>Commits on ${esc(t.branch)}</h4><ul>${d.commits.map(c => `<li><span class="mono-dim">${esc(c.hash)}</span> ${esc(c.message)} <span class="faint">${esc(c.when)}</span></li>`).join("")}</ul>` : ""}
+        ${d.prompt ? `<h4>Prompt the agent gets</h4><pre>${esc(d.prompt)}</pre>` : ""}`;
+    } catch (err) {
+      $("drawer-body").innerHTML = `<div class="error-banner show">${esc(err.message)}</div>`;
+    }
+  }
+  function closeDrawer() { $("drawer").classList.remove("open"); $("scrim").classList.remove("open"); }
+
+  document.addEventListener("click", e => {
+    const el = e.target.closest("[data-id]");
+    if (el) openTask(el.dataset.id);
+  });
+  $("scrim").addEventListener("click", closeDrawer);
+  $("close").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape") closeDrawer();
+    if (e.key === "/" && document.activeElement !== $("search")) { e.preventDefault(); $("search").focus(); }
+  });
+  $("search").addEventListener("input", () => state && render(state));
 
   refresh();
   setInterval(refresh, POLL_MS);

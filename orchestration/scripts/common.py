@@ -91,7 +91,11 @@ CAUCE_HOME = Path(__file__).resolve().parents[1]  # .../orchestration
 # Missing .env is fine (nothing to load); an existing shell export always
 # wins over .env (override=False) so a one-off `export ...=...` in your
 # terminal still takes precedence for testing.
-load_dotenv(CAUCE_HOME / ".env", override=False)
+# CAUCE_NO_DOTENV=1 ignores .env entirely (the test suite uses it, so a real
+# machine's pins and webhooks never leak into tests).
+_USE_DOTENV = os.environ.get("CAUCE_NO_DOTENV") != "1"
+if _USE_DOTENV:
+    load_dotenv(CAUCE_HOME / ".env", override=False)
 
 _TARGET_ENV = os.environ.get("CAUCE_TARGET_REPO", "").strip()
 EXTERNAL = bool(_TARGET_ENV)
@@ -128,7 +132,7 @@ def task_worktree_path(task_id: str) -> Path:
 # Every script and both apps import common.py, so this is the one place
 # that needs to load .env — DISCORD_WEBHOOK_URL / DISCORD_BOT_TOKEN end up
 # in os.environ from here on, exactly as if they'd been exported by hand.
-if ORCHESTRATION_ROOT != CAUCE_HOME:
+if ORCHESTRATION_ROOT != CAUCE_HOME and _USE_DOTENV:
     load_dotenv(ORCHESTRATION_ROOT / ".env", override=False)
 
 
@@ -767,3 +771,18 @@ def find_scope_conflict(scope: list[str], other_tasks: list[dict[str, Any]]) -> 
 @dataclass
 class GitIdentity:
     name: str
+
+
+def read_dotenv() -> dict[str, str]:
+    """Cauce's own orchestration/.env as a plain dict (never exported).
+    Used for model/effort pins so launch settings see the same values the
+    shell wrappers' dotenv_get() does."""
+    from dotenv import dotenv_values
+
+    out: dict[str, str] = {}
+    if not _USE_DOTENV:
+        return out
+    for path in {CAUCE_HOME / ".env", ORCHESTRATION_ROOT / ".env"}:
+        if path.exists():
+            out.update({k: v for k, v in dotenv_values(path).items() if v is not None})
+    return out

@@ -1,0 +1,64 @@
+# agents.yaml: what Cauce's router knows about each agent CLI.
+#
+# The router (scripts/router.py) reads this to decide WHICH task an agent
+# should take next and WHICH model / reasoning effort to launch it with.
+# Edit freely; nothing else needs to change. Unknown keys are ignored.
+#
+# cost        1 (cheap, plentiful quota) .. 5 (expensive, scarce quota).
+#             Cheap agents are steered to light tasks, expensive ones to heavy.
+# strengths   task kinds this agent is good at. Kinds the router knows:
+#             frontend, backend, tests, docs, infra, data, refactor, debug.
+# models      model id per tier (light / standard / heavy). Empty = do not
+#             pass --model, let the CLI use its own default. An env pin
+#             (CAUCE_<AGENT>_MODEL, in the shell or orchestration/.env)
+#             always wins over this table.
+# effort      reasoning effort per tier, for CLIs that accept one. An env
+#             pin (CAUCE_<AGENT>_EFFORT) always wins.
+#
+# Tiers come from the task: its `tier` field if set, else its
+# suggested_model (haiku = light, sonnet = standard, opus/fable/argon =
+# heavy), else a guess from the task text. Every failed attempt (tests
+# failed at finish, merge conflict, or [r]eopen in autopilot) bumps the
+# tier one step for the next launch.
+
+agents:
+  claude:
+    cost: 4
+    strengths: [backend, debug, refactor, tests, data]
+    models: {light: haiku, standard: sonnet, heavy: opus}
+
+  cursor-agent:
+    cost: 2
+    strengths: [frontend, refactor, docs]
+    # gpt-5-mini is the cheap default that was confirmed working. Pin a
+    # stronger id for standard/heavy (see `cursor-agent --list-models`).
+    models: {light: gpt-5-mini, standard: gpt-5-mini, heavy: gpt-5-mini}
+
+  muse:
+    cost: 2
+    strengths: [backend, tests, data]
+    models: {light: "", standard: "", heavy: ""}
+    effort: {light: low, standard: medium, heavy: high}
+
+  copilot:
+    cost: 1
+    strengths: [frontend, docs, tests, infra]
+    models: {light: "", standard: "", heavy: ""}
+    effort: {light: low, standard: medium, heavy: high}
+
+  agy:
+    cost: 3
+    strengths: [frontend, infra, data]
+    models: {light: "", standard: gemini-3.8-flash-high, heavy: gemini-4-argon-high}
+    effort: {light: low, standard: medium, heavy: high}
+
+# Router knobs. CAUCE_ROUTER=fifo (env or orchestration/.env) switches the
+# whole thing off and restores the old "first eligible task in file order".
+router:
+  weights:
+    unlocks: 3.0       # per task (transitively) waiting on this one: critical path first
+    strength: 2.5      # task kind is one of the agent's strengths
+    cost_fit: 1.0      # penalty per step of mismatch between agent cost and task tier
+    pinned: 2.0        # task explicitly lists this agent in `agents`
+    history: 1.5       # this agent historically finished this kind faster than average
+    order: 0.02        # tiny tiebreaker: earlier in the file wins

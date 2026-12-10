@@ -45,6 +45,7 @@ from typing import Any
 from check_merge import check_merge_conflict
 from common import (
     CauceError,
+    _default_base_branch,
     assert_main_checkout,
     branch_has_real_work,
     cleanup_task_worktree,
@@ -63,6 +64,45 @@ from common import (
     tasks_by_id,
 )
 from notify_discord import notify
+from prompt import HANDOFF_FILE
+from task_event import record_failure
+
+
+def collect_handoff(task_id: str, branch: str) -> dict[str, Any]:
+    """What the next agent should know about this task, captured BEFORE the
+    worktree is cleaned up: files changed vs the base branch, commit
+    subjects, and the agent's own .cauce-handoff.md if it wrote one.
+    Best effort: any git hiccup just means a thinner handoff."""
+    handoff: dict[str, Any] = {"files": [], "commits": [], "notes": ""}
+    try:
+        base = _default_base_branch()
+        ref = f"origin/{base}"
+        if run_git(["rev-parse", "--verify", "--quiet", ref], check=False).returncode != 0:
+            ref = base
+        files = run_git(["diff", "--name-only", f"{ref}...{branch}"], check=False).stdout.split()
+        commits = run_git(["log", "--format=%s", "--no-merges", f"{ref}..{branch}"], check=False).stdout
+        handoff["files"] = files[:60]
+        handoff["commits"] = [c for c in commits.splitlines() if c.strip()][:12]
+    except CauceError:
+        pass
+    note_path = task_worktree_path(task_id) / HANDOFF_FILE
+    try:
+        if note_path.exists():
+            handoff["notes"] = note_path.read_text(encoding="utf-8", errors="replace").strip()[:4000]
+    except OSError:
+        pass
+    return handoff
+
+
+def _minutes_since(iso: str | None) -> float | None:
+    from datetime import datetime, timezone
+    try:
+        start = datetime.fromisoformat(str(iso))
+    except (TypeError, ValueError):
+        return None
+    if start.tzinfo is None:
+        start = start.replace(tzinfo=timezone.utc)
+    return round((datetime.now(timezone.utc) - start).total_seconds() / 60, 1)
 
 
 def _newly_unblocked(data: dict[str, Any], just_finished_id: str) -> list[dict[str, Any]]:
@@ -137,6 +177,11 @@ def main() -> None:
         print(test_result.stdout[-4000:])
         print(test_result.stderr[-4000:])
         print("Nothing was pushed and the task was NOT marked done.")
+        try:
+            record_failure(task_id, "declared tests failed:\n" + (test_result.stdout[-1500:] + "\n" + test_result.stderr[-500:]).strip())
+            print("(recorded as a failed attempt: the next launch gets the failure output and a stronger tier)")
+        except CauceError as exc:
+            print(f"(could not record the failed attempt: {exc})")
         print(f"Fix the failure in {task_worktree_path(task_id)}, commit, then re-run:")
         print(f"    python orchestration/scripts/finish_task.py --task-id {task_id}")
         notify("tests_failed", task, owner)
@@ -152,6 +197,10 @@ def main() -> None:
     if conflict:
         print(f"CONFLICT: {branch} does not merge cleanly into main.")
         print("Nothing was pushed and the task was NOT marked done.")
+        try:
+            record_failure(task_id, f"{branch} did not merge cleanly into main (conflict); rebase onto main first")
+        except CauceError as exc:
+            print(f"(could not record the failed attempt: {exc})")
         print(f"Resolve the conflict manually (rebase/merge {branch} onto main), then re-run:")
         print(f"    python orchestration/scripts/finish_task.py --task-id {task_id}")
         notify("conflict", task, owner)
@@ -164,6 +213,10 @@ def main() -> None:
         push_branch = run_git(["push", "origin", f"{branch}:{branch}"], check=False)
         if push_branch.returncode != 0:
             raise CauceError(f"could not push {branch}: {push_branch.stderr.strip()}")
+
+        # Capture the handoff now: cleanup below deletes the worktree that
+        # holds the agent's .cauce-handoff.md.
+        handoff = collect_handoff(task_id, branch)
 
         # This is what actually lands the task's files in main -- without
         # it, every finished task stays stranded on its own branch forever
@@ -185,6 +238,10 @@ def main() -> None:
                 raise CauceError(f"task {task_id} disappeared from tasks.yaml during finish")
             current["status"] = "done"
             current["done_at"] = now_iso()
+            current["handoff"] = handoff
+            minutes = _minutes_since(current.get("claimed_at"))
+            if minutes is not None:
+                current["duration_min"] = minutes
             return data
 
         data = push_tasks_with_retry(mutate, commit_message=f"chore(tasks): {task_id} done")
@@ -193,6 +250,8 @@ def main() -> None:
         return
 
     print(f"Done: {task_id} ({task['title']}) pushed and marked done.")
+    print(f"  handoff: {len(handoff['files'])} files, {len(handoff['commits'])} commits"
+          f"{', agent notes captured' if handoff['notes'] else ', no agent notes (' + HANDOFF_FILE + ' missing)'}")
     notify("done", task, owner)
 
     unblocked = _newly_unblocked(data, task_id)

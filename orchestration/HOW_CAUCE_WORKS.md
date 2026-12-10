@@ -16,35 +16,49 @@ the mechanical ground truth that style is built on.
 
 ---
 
-## 1. Claiming is poll-based, first-come-first-served. There is no reservation.
+## 1. Claiming is poll-based and routed. There is no reservation.
 
-`claim_task.py` picks the **first** task in `tasks.yaml`'s file order that
-is `status: todo` with every `depends_on` entry `status: done`. That's the
-entire selection logic — no priority field, no "assigned to" concept, no
-notion of importance beyond position in the file and the dependency
-graph. Any agent that happens to run `work.sh` / `autopilot.sh` /
-`claim_task.py` next gets whatever is first-eligible, regardless of who
-"was supposed to" do it.
+`claim_task.py` considers every task that is `status: todo` with every
+`depends_on` entry `status: done`, that the claiming agent may take (the
+optional `agents` list) and whose scope does not overlap a claimed task.
+Among those, `router.py` picks the one with the highest score for THIS
+agent: tasks that (transitively) unblock the most other tasks first, then
+the agent's strengths (`agents.yaml`), how well the task's tier matches the
+agent's cost, an explicit `agents` pin, and how fast this agent finished
+this kind of task before. File order is only a tiny tiebreaker.
+`CAUCE_ROUTER=fifo` restores plain "first eligible in file order".
+`python orchestration/scripts/router.py preview` shows what every agent
+would take right now and why.
+
+Two optional task fields feed it: `tier` (light, standard, heavy; default
+from `suggested_model`: haiku light, sonnet standard, opus heavy; else
+guessed from size) and `kind` (frontend, backend, tests, docs, infra, data,
+refactor, debug; default inferred from scope paths and title). Set them
+when the guess would be wrong. Every failed attempt (tests failed at
+finish, merge conflict, autopilot [e]scalate) adds 1 to `attempts`, which
+bumps the tier one step for the next launch.
 
 **Never write a task expecting a specific person to do it, and never put
 that expectation in the task's `description`.** It has no mechanical
-effect — nothing reads it, nothing enforces it. A task's `owner` field is
-`null` until the moment it's claimed, is set automatically to whoever
-claimed it, and `add_task.py` refuses to let you set it any other way (it
-always writes `owner: null` on creation — there is no `--owner` flag for
-task *creation*, only for the CLI scripts that act as a specific person).
-If a task genuinely needs a specific human's attention before any
-automation touches it, the only real lever is a human claiming it by hand
-(`claim_task.py --owner "X"`) *before* an autopilot/fleet loop is running
-— not a note in the board asking politely.
+effect. If only certain agents should take a task, list them in `agents`
+(that IS enforced). A task's `owner` is `null` until claimed and
+`add_task.py` always writes `owner: null`. If a task genuinely needs a
+specific human first, the only lever is claiming it by hand
+(`claim_task.py --owner "X"`) before any loop is running.
 
-Corollary: if you need task A done strictly before task B *and they'd
-otherwise both be eligible at once*, that has to be a real `depends_on`
-edge, not an assumption that whoever picks up the board will read them in
-the "right" order. If A and B have no dependency relationship but you
-still want A attempted first when both are eligible, put A earlier in the
-file — file order is the tiebreaker among equally-eligible tasks, and it's
-the only one that exists.
+Corollary: if task A must be done strictly before task B, that has to be a
+real `depends_on` edge. Do not rely on file order or on the router to
+sequence work: the router reorders freely among eligible tasks.
+
+## 1b. How agents see each other's work
+
+When `finish_task.py` merges a task it stores a `handoff` on it: files
+changed, commit subjects, and the agent's own `.cauce-handoff.md` (every
+prompt asks the agent to leave one; it is git ignored, never committed).
+Every task that depends on it gets those handoffs in its initial prompt,
+plus the list of tasks other agents hold right now with their paths, plus
+the failure output when it is a retry. So write task descriptions that
+say what to leave behind (DOCS), and trust the handoff to carry it.
 
 ## 2. What `scope` actually gates — and what it doesn't
 

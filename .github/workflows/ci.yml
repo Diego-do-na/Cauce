@@ -21,13 +21,18 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install -r orchestration/requirements.txt
+        run: pip install -r orchestration/requirements.txt pytest
 
       # TODO: adjust to real stack — replace with the team's real linter
       # (ruff/flake8/eslint/etc.) once one is chosen.
       - name: Syntax check Cauce scripts
         run: python -m py_compile orchestration/scripts/*.py orchestration/boss-dashboard/app.py orchestration/model-requester/app.py
 
-      # TODO: adjust to real stack — add real test invocation once tests exist.
-      - name: Run tests
-        run: 'pytest -q || echo "No tests yet — TODO: add tests"'
+      - name: Shell syntax check
+        run: for f in orchestration/scripts/*.sh; do bash -n "$f"; done
+
+      - name: Run Cauce tests (router, prompts, board validation, end to end git flow)
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+          pytest -q orchestration/tests

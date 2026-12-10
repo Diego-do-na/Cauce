@@ -33,6 +33,68 @@ pull or a git push. The two dashboards are just local read/write views
 into that same tasks.yaml.
 ```
 
+## Cauce v2: a router with judgment, and agents that hand off to each other
+
+Before a hackathon, run one command:
+
+```bash
+./orchestration/scripts/doctor.sh          # deps, target repo, agents on PATH, board check, router preview
+```
+
+**Who takes what (router).** `claim_task.py` no longer takes the first
+eligible task. `scripts/router.py` scores every eligible task for the agent
+that is claiming: tasks that unblock the most other work first (critical
+path), then the agent's strengths, cost vs task tier, explicit `agents`
+pins, and past speed per kind of task. Agent profiles live in
+`orchestration/agents.yaml` (edit freely). The hard rules are unchanged:
+dependencies, `agents` allow lists and scope conflicts still decide what is
+allowed; the router only orders what is allowed.
+
+```bash
+python orchestration/scripts/router.py preview      # what each installed agent would take now, and why
+python orchestration/scripts/router.py explain T014 # kind, tier, model and effort per agent
+CAUCE_ROUTER=fifo ./orchestration/scripts/fleet.sh  # escape hatch: the old file order behavior
+```
+
+**Which model.** One place, `agent_cmd.py`, builds the launch command for
+every CLI (work.sh and autopilot.sh share it). Precedence: env pin
+(`CAUCE_<AGENT>_MODEL`, `CAUCE_<AGENT>_EFFORT`) over the tier table in
+`agents.yaml` over the CLI's default. Tier comes from the task (`tier`, or
+`suggested_model`, or a guess). Every failed attempt bumps it one step.
+
+**Agents see each other.** Each prompt now carries: the handoff of every
+dependency (files changed, commit subjects, and the `.cauce-handoff.md`
+note the previous agent left, captured by `finish_task.py`), what the other
+agents are holding right now and on which paths, and on retries the
+failure output. Agents are asked to leave their own handoff; the file is
+git ignored automatically.
+
+**Recovery without hand edits.**
+
+```bash
+python orchestration/scripts/task_event.py escalate T014      # next launch one tier stronger
+python orchestration/scripts/task_event.py release T014       # give it to another agent; branch and worktree are kept and resumed
+python orchestration/scripts/task_event.py note T014 "text"   # add a human note to its handoff
+python orchestration/scripts/validate_board.py                # cycles, broken depends_on, empty scopes, parallel overlaps
+```
+
+autopilot's prompt after each session is now `[f]inish, [r]eopen,
+[e]scalate, [l]et go, [q]uit`. A failed finish (tests or conflict) is
+recorded automatically, so the relaunch already gets the failure output
+and a stronger model. `fleet.sh` validates the board and prints the router
+preview before opening any window.
+
+**Dashboard.** Agent lanes (what each agent holds, model, elapsed time,
+last own commit, a warning when it looks stuck), the router's next pick per
+idle agent with its reasons, the board split into Ready / Blocked / In
+progress / Done with kind, tier and "unlocks N" on every card, and a side
+panel per task with its handoff, failure, commits and the exact prompt an
+agent would get. Press `/` to filter.
+
+**Tests.** `pytest orchestration/tests` covers the router, prompts, board
+validation and a full git cycle in external target mode (claim, work,
+handoff, finish, failing tests, escalation, release and resume). CI runs it.
+
 ## Working on a different repo (external target mode)
 
 Instead of copying Cauce into a project, keep it in its own folder and point
@@ -150,8 +212,8 @@ The manual path, if you want to see every step:
    ```bash
    python orchestration/scripts/claim_task.py --owner "Alice"   # or omit --owner to use git config user.name
    ```
-   This finds the first `todo` task whose dependencies are all `done`,
-   checks its `scope` doesn't collide with anything currently `claimed`,
+   This finds the `todo` task (dependencies all `done`, scope not colliding
+   with anything currently `claimed`) that the router ranks best for you,
    marks it claimed in `tasks.yaml`, and creates a worktree at
    `../task-<id>` on branch `task/<id>`. It prints the task's full
    description and worktree path.
@@ -224,8 +286,9 @@ Open http://localhost:8000. It keeps its own local mirror clone
 (`orchestration/boss-dashboard/_mirror` by default — see `CAUCE_REPO_URL` /
 `CAUCE_MIRROR_PATH` env vars to point it elsewhere) so it never touches
 anyone's actual working checkout. It polls `/api/state` every 5 seconds: a
-kanban board (todo/claimed/done), a progress bar, and an activity feed
-showing time-since-last-commit per active branch. No websockets — pure
+view of agent lanes, the router's next pick per agent, a ready / blocked /
+in progress / done board, per agent stats and a task detail panel (see
+the Cauce v2 section above). No websockets — pure
 polling, no write endpoints.
 
 **model-requester** (write-only task intake, port 8001):
@@ -258,8 +321,15 @@ orchestration/                everything Cauce — self-contained, never product
     autopilot.sh              the claim -> agent -> your review -> finish loop
     fleet.sh                  one autopilot.sh loop per agent CLI, in parallel
     dashboard.sh              serve boss-dashboard
+    doctor.sh                 pre flight check before a hackathon
     claim_task.py / finish_task.py / add_task.py / poller.py
+    router.py                 which task each agent takes, and with which model
+    prompt.py / agent_cmd.py  the agent's initial prompt (handoffs, parallel work) and launch command
+    task_event.py             escalate / release / note a task without hand edits
+    validate_board.py         board sanity check (fleet.sh runs it first)
     check_merge.py / notify_discord.py / task_log.py / locked_git.py / common.py
+  agents.yaml                 agent profiles for the router: strengths, cost, model per tier
+  tests/                      pytest suite (CI runs it)
   boss-dashboard/             read-only monitor (FastAPI, port 8000)
   model-requester/            write-only task intake (FastAPI, port 8001)
 ```

@@ -31,6 +31,8 @@ def add_task(
     test_paths: list[str] | None = None,
     max_attempts: int = 5,
     agents: list[str] | None = None,
+    tier: str = "",
+    kind: str = "",
 ) -> str:
     """Validates, appends, commits, and pushes a new task. Returns the new
     task's id. Raises CauceError on any validation or git failure.
@@ -47,6 +49,11 @@ def add_task(
         raise CauceError("title is required")
     if not scope:
         raise CauceError("scope must have at least one path")
+    from router import KINDS, TIERS  # local: keep this module's import surface small
+    if tier and tier not in TIERS:
+        raise CauceError(f"tier must be one of {', '.join(TIERS)}")
+    if kind and kind not in KINDS:
+        raise CauceError(f"kind must be one of {', '.join(KINDS)}")
 
     new_id_holder: dict[str, str] = {}
 
@@ -72,6 +79,8 @@ def add_task(
                 "test_paths": list(test_paths),
                 "suggested_model": suggested_model,
                 "agents": list(agents or []),
+                **({"tier": tier} if tier else {}),
+                **({"kind": kind} if kind else {}),
                 "status": "todo",
                 "owner": None,
                 "branch": None,
@@ -94,6 +103,8 @@ def main() -> None:
     parser.add_argument("--suggested-model", default="")
     parser.add_argument("--agent", action="append", default=[], dest="agents",
                         help="Repeatable: agents allowed to take it (claude, cursor-agent, muse, copilot, agy, human). Default: any.")
+    parser.add_argument("--tier", default="", help="light | standard | heavy (default: from suggested model or inferred)")
+    parser.add_argument("--kind", default="", help="frontend | backend | tests | docs | infra | data | refactor | debug (default: inferred)")
     parser.add_argument(
         "--test-path",
         action="append",
@@ -114,6 +125,8 @@ def main() -> None:
             suggested_model=args.suggested_model,
             test_paths=args.test_paths,
             agents=args.agents,
+            tier=args.tier,
+            kind=args.kind,
         )
     except CauceError as exc:
         fail(str(exc))
