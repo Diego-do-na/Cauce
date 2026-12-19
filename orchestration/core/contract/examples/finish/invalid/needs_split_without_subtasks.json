@@ -1,0 +1,18 @@
+{
+  "schema_version": "1.0",
+  "task_id": "T020",
+  "status": "needs_split",
+  "summary": "La migración toca el esquema y la capa de consultas; son dos tareas.",
+  "files_changed": [],
+  "tests": {
+    "ran": false,
+    "passed": null
+  },
+  "lessons": [],
+  "subtasks_proposed": [],
+  "usage": {
+    "input_tokens": 9000,
+    "output_tokens": 800,
+    "estimated": true
+  }
+}

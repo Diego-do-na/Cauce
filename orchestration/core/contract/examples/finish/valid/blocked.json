@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0",
+  "task_id": "T021",
+  "status": "blocked",
+  "summary": "Necesita editar src/auth/, que está fuera del scope.",
+  "files_changed": [],
+  "tests": {
+    "ran": false,
+    "passed": null
+  },
+  "lessons": [],
+  "subtasks_proposed": [],
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cost_usd": 0,
+    "duration_s": 30,
+    "estimated": true
+  }
+}

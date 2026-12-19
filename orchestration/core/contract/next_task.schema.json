@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cauce.dev/contract/1.0/next_task.schema.json",
+  "title": "Cauce next_task payload",
+  "description": "What next_task returns to an agent. Stable fields first (same bytes across tasks, cache-friendly), task-specific fields last. Key order in the serialized payload follows the order of 'properties' here.",
+  "type": "object",
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "rules": {"type": "string", "minLength": 1, "description": "Short protocol and project conventions."},
+    "project_memory": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "description": "Lessons that apply to the whole project."
+    },
+    "library": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/library_item"},
+      "description": "Cross-project library resources picked for this project's stack."
+    },
+    "task": {"$ref": "#/$defs/task"},
+    "context": {"$ref": "#/$defs/context"},
+    "claim": {"$ref": "#/$defs/claim"}
+  },
+  "required": ["schema_version", "rules", "project_memory", "library", "task", "context", "claim"],
+  "additionalProperties": false,
+  "$defs": {
+    "task_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+    "path_list": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
+    "library_item": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "kind": {"type": "string", "minLength": 1, "description": "checklist, snippet, pattern, pitfall, ..."},
+        "title": {"type": "string", "minLength": 1},
+        "body": {"type": "string"},
+        "stack": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["id", "kind", "title", "body"],
+      "additionalProperties": false
+    },
+    "task": {
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "#/$defs/task_id"},
+        "title": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "scope": {"allOf": [{"$ref": "#/$defs/path_list"}, {"minItems": 1}]},
+        "depends_on": {"type": "array", "items": {"$ref": "#/$defs/task_id"}, "uniqueItems": true},
+        "test_paths": {"$ref": "#/$defs/path_list"},
+        "suggested_model": {"type": ["string", "null"]},
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "write": {"$ref": "#/$defs/path_list"},
+            "network": {"type": "boolean"}
+          },
+          "required": ["write", "network"],
+          "additionalProperties": false
+        },
+        "budget": {
+          "type": "object",
+          "properties": {
+            "max_tokens": {"type": ["integer", "null"], "minimum": 1},
+            "max_minutes": {"type": ["number", "null"], "minimum": 0}
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["id", "title", "description", "scope", "depends_on", "test_paths"],
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "task_memory": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1},
+          "description": "Lessons filtered by the task's scope."
+        },
+        "deps_handoffs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "task": {"$ref": "#/$defs/task_id"},
+              "summary": {"type": "string"}
+            },
+            "required": ["task", "summary"],
+            "additionalProperties": false
+          }
+        },
+        "graph": {
+          "description": "Code-location graph slice. null until the graph index exists for this repo.",
+          "anyOf": [{"type": "null"}, {"$ref": "#/$defs/graph"}]
+        }
+      },
+      "required": ["task_memory", "deps_handoffs"],
+      "additionalProperties": false
+    },
+    "graph": {
+      "type": "object",
+      "properties": {
+        "index_commit": {"type": "string", "minLength": 1, "description": "Commit the graph index was built from."},
+        "slice": {"type": "string", "description": "Source of the functions on the task's path."},
+        "impact": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "path or path:symbol entries the change can affect."},
+        "modules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {"type": "string", "minLength": 1},
+              "summary": {"type": "string"}
+            },
+            "required": ["path", "summary"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["index_commit", "slice", "impact", "modules"],
+      "additionalProperties": false
+    },
+    "claim": {
+      "type": "object",
+      "properties": {
+        "owner": {"type": "string", "minLength": 1},
+        "agent": {"type": ["string", "null"]},
+        "branch": {"type": "string", "pattern": "^task/"},
+        "worktree": {"type": "string", "minLength": 1},
+        "claimed_at": {"type": "string", "format": "date-time"}
+      },
+      "required": ["owner", "agent", "branch", "worktree", "claimed_at"],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "schema_version": "1.0",
+  "task_id": "T014",
+  "status": "done",
+  "summary": "GET /health en src/api/health.py, registrado en routes.py, con test.",
+  "files_changed": [
+    "src/api/health.py",
+    "src/api/routes.py",
+    "tests/test_api.py"
+  ],
+  "tests": {
+    "ran": true,
+    "passed": true,
+    "command": "pytest tests/test_api.py"
+  },
+  "lessons": [
+    "Los routers nuevos se registran en src/api/routes.py:register."
+  ],
+  "subtasks_proposed": []
+}

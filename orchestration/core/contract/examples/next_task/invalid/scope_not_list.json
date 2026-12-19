@@ -1,0 +1,74 @@
+{
+  "schema_version": "1.0",
+  "rules": "Trabaja solo en task.scope. Commits pequeños en tu rama, nunca git push. Corre task.test_paths antes de finish. Cierra con finish(status, summary, lessons).",
+  "project_memory": [
+    "Los scripts de orchestration/scripts/ solo se corren desde el checkout principal."
+  ],
+  "library": [
+    {
+      "id": "L012",
+      "kind": "checklist",
+      "title": "Endpoint FastAPI nuevo",
+      "body": "1. Router en src/api/. 2. Test con TestClient. 3. Registrar en routes.py.",
+      "stack": [
+        "python",
+        "fastapi"
+      ]
+    }
+  ],
+  "task": {
+    "id": "T014",
+    "title": "Endpoint /health",
+    "description": "Agregar GET /health que responde ok.",
+    "scope": "src/api/",
+    "depends_on": [
+      "T009"
+    ],
+    "test_paths": [
+      "tests/test_api.py"
+    ],
+    "suggested_model": "sonnet",
+    "permissions": {
+      "write": [
+        "src/api/"
+      ],
+      "network": false
+    },
+    "budget": {
+      "max_tokens": 200000,
+      "max_minutes": 45
+    }
+  },
+  "context": {
+    "task_memory": [
+      "src/api/ usa routers por recurso; no metas rutas en main.py."
+    ],
+    "deps_handoffs": [
+      {
+        "task": "T009",
+        "summary": "Creó src/api/app.py con create_app()."
+      }
+    ],
+    "graph": {
+      "index_commit": "abc123",
+      "slice": "def create_app():\n    app = FastAPI()\n    register(app)\n    return app\n",
+      "impact": [
+        "src/api/routes.py:register",
+        "tests/test_api.py"
+      ],
+      "modules": [
+        {
+          "path": "src/api/",
+          "summary": "App FastAPI y sus routers."
+        }
+      ]
+    }
+  },
+  "claim": {
+    "owner": "diego",
+    "agent": "claude",
+    "branch": "task/T014",
+    "worktree": "/home/diego/repo-task-T014",
+    "claimed_at": "2026-12-18T15:04:05Z"
+  }
+}
