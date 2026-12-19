@@ -13,6 +13,7 @@ accepted and ignored.
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 from typing import Any
@@ -45,13 +46,15 @@ def _is_type(value: Any, name: str) -> bool:
         return (isinstance(value, int) and not isinstance(value, bool)) or (
             isinstance(value, float) and value.is_integer())
     if name == "number":
-        return isinstance(value, (int, float)) and not isinstance(value, bool)
+        if isinstance(value, float):
+            return math.isfinite(value)
+        return isinstance(value, int) and not isinstance(value, bool)
     raise UnsupportedKeyword(f"unknown type {name!r}")
 
 
 def _is_datetime(value: str) -> bool:
     # RFC 3339 date-time; Python accepts a trailing "Z" from 3.11 on, normalize anyway.
-    if not re.match(r"^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$", value):
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)", value, re.ASCII):
         return False
     try:
         datetime.fromisoformat(value.replace("Z", "+00:00").replace("z", "+00:00"))

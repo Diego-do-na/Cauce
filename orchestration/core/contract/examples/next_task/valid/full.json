@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "rules": "Trabaja solo en task.scope. Commits pequeños en tu rama, nunca git push. Corre task.test_paths antes de finish. Cierra con finish(status, summary, lessons).",
+  "rules": "Trabaja solo en task.scope. Commits pequeños en tu rama, nunca git push. Corre task.test_paths antes de finish. Envía a finish el resultado completo según el esquema 1.0.",
   "project_memory": [
     "Los scripts de orchestration/scripts/ solo se corren desde el checkout principal."
   ],
@@ -21,7 +21,8 @@
     "title": "Endpoint /health",
     "description": "Agregar GET /health que responde ok.",
     "scope": [
-      "src/api/"
+      "src/api/",
+      "tests/test_api.py"
     ],
     "depends_on": [
       "T009"
@@ -32,7 +33,8 @@
     "suggested_model": "sonnet",
     "permissions": {
       "write": [
-        "src/api/"
+        "src/api/",
+        "tests/test_api.py"
       ],
       "network": false
     },

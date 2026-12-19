@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "rules": "Trabaja solo en task.scope. Commits pequeños en tu rama, nunca git push. Corre task.test_paths antes de finish. Cierra con finish(status, summary, lessons).",
+  "rules": "Trabaja solo en task.scope. Commits pequeños en tu rama, nunca git push. Corre task.test_paths antes de finish. Envía a finish el resultado completo según el esquema 1.0.",
   "project_memory": [],
   "library": [],
   "task": {
@@ -22,7 +22,7 @@
     "owner": "diego",
     "agent": null,
     "branch": "task/C01",
-    "worktree": "/home/diego/repo-task-T014",
+    "worktree": "/home/diego/repo-task-C01",
     "claimed_at": "2026-12-18T10:00:00-06:00"
   }
 }
