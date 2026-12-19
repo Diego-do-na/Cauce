@@ -14,11 +14,9 @@ Flow:
     2. Refuse if the branch has no commits beyond main — nothing to
        finish, and without this check a task can be marked done with
        zero actual work (its "empty" branch merges "cleanly" trivially).
-    3. If the task declared its own `test_paths` (not every task needs
-       one — a DB-scaffolding task doesn't, a "measure this endpoint's
-       latency" task should): run them (CAUCE_TEST_CMD, default "pytest")
-       in the task's own worktree. A failure blocks exactly like a merge
-       conflict below — nothing pushed, task stays claimed, fix and re-run.
+    3. Run declared tests or infer them from the branch diff and call graph
+       in the task's own worktree (CAUCE_TEST_CMD, default "pytest").
+       A failure leaves the task claimed and blocks the push.
     4. check_merge.py: would `branch` merge cleanly into main?
        - CONFLICT: push nothing, tasks.yaml is left untouched, notify the
          task's owner specifically, exit non-zero.
@@ -41,6 +39,8 @@ from __future__ import annotations
 
 import argparse
 import os
+from pathlib import Path
+import sys
 from typing import Any
 
 from check_merge import check_merge_conflict
@@ -148,6 +148,47 @@ def _newly_unblocked(data: dict[str, Any], just_finished_id: str) -> list[dict[s
     return unblocked
 
 
+def graph_tests(base: str, branch: str, worktree: Path) -> list[str]:
+    """Read committed hunks, including deletions and both sides of renames."""
+    if not base or not worktree.is_dir():
+        raise CauceError("missing base or task worktree")
+    ancestor = run_git(["merge-base", base, branch]).stdout.strip()
+    revision = f"{ancestor}..{branch}"
+    diff = ["diff", "--no-renames", "--no-ext-diff", "--no-textconv"]
+    files = run_git([*diff, "--name-only", "-z", revision]).stdout.split("\0")
+    patches = {
+        path: run_git([*diff, "-U0", revision, "--", ":(literal)" + path]).stdout
+        for path in files if path.endswith((".py", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"))
+    }
+    if not patches:
+        return []
+    orch = str(Path(__file__).resolve().parents[1])
+    if orch not in sys.path:
+        sys.path.insert(0, orch)
+    from core.conflicts import tests_for_diff
+
+    added = set(run_git([*diff, "--name-only", "--diff-filter=A", "-z", revision]).stdout.split("\0"))
+
+    def read_base(path: str) -> str | None:
+        if path in added:
+            return None
+        return run_git(["show", f"{ancestor}:{path}"]).stdout
+
+    return tests_for_diff(worktree, patches, read_base)
+
+
+def tests_for_task(task: dict, base: str, worktree: Path) -> list[str]:
+    if task.get("test_paths"):
+        return task["test_paths"]
+    try:
+        paths = graph_tests(base, task["branch"], worktree)
+    except Exception as exc:  # optional graph support in legacy checkouts
+        print(f"WARNING: graph test selection unavailable: {exc}")
+        return []
+    print(f"Graph-selected tests: {', '.join(paths) or 'none'}")
+    return paths
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Finish a claimed Cauce task.")
     parser.add_argument("--task-id", required=True)
@@ -187,7 +228,8 @@ def main() -> None:
         # Mechanical scope check: files the branch changed outside the task's
         # declared scope. Warn by default; CAUCE_SCOPE_STRICT=1 refuses.
         from session import git_facts, outside_scope  # noqa: PLC0415
-        out_of_scope = outside_scope(git_facts(task)["files"], task.get("scope") or [])
+        facts = git_facts(task)
+        out_of_scope = outside_scope(facts["files"], task.get("scope") or [])
         if out_of_scope:
             print(f"WARNING: {task_id} changed files outside its scope: {', '.join(out_of_scope[:15])}")
             if os.environ.get("CAUCE_SCOPE_STRICT") == "1":
@@ -195,17 +237,19 @@ def main() -> None:
                 return
 
         test_result = None
-        if task.get("test_paths"):
-            worktree = task_worktree_path(task_id)
+        worktree = task_worktree_path(task_id)
+        test_paths = tests_for_task(task, facts["base"], worktree)
+        if test_paths:
+            source = "declared" if task.get("test_paths") else "graph-selected"
             if not worktree.exists():
                 fail(
-                    f"task {task_id} declared test_paths {task['test_paths']!r} but its "
+                    f"task {task_id} has {source} tests {test_paths!r} but its "
                     f"worktree ({worktree}) doesn't exist — can't run them. If it was "
                     f"already cleaned up, something is inconsistent; investigate by hand."
                 )
                 return
-            print(f"Running {task_id}'s declared tests in {worktree}...")
-            test_result = run_declared_tests(task, worktree)
+            print(f"Running {task_id}'s {source} tests in {worktree}...")
+            test_result = run_declared_tests(dict(task, test_paths=test_paths), worktree)
     except CauceError as exc:
         fail(str(exc))
         return
@@ -213,12 +257,12 @@ def main() -> None:
     owner = task.get("owner") or "unknown"
 
     if test_result is not None and test_result.returncode != 0:
-        print(f"TESTS FAILED for {task_id} ({', '.join(task['test_paths'])}):")
+        print(f"TESTS FAILED for {task_id} ({', '.join(test_paths)}):")
         print(test_result.stdout[-4000:])
         print(test_result.stderr[-4000:])
         print("Nothing was pushed and the task was NOT marked done.")
         try:
-            record_failure(task_id, "declared tests failed:\n" + (test_result.stdout[-1500:] + "\n" + test_result.stderr[-500:]).strip())
+            record_failure(task_id, f"{source} tests failed:\n" + (test_result.stdout[-1500:] + "\n" + test_result.stderr[-500:]).strip())
             print("(recorded as a failed attempt: the next launch gets the failure output and a stronger tier)")
         except CauceError as exc:
             print(f"(could not record the failed attempt: {exc})")
