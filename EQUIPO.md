@@ -2,6 +2,60 @@
 
 Cauce reparte las tareas del proyecto entre nuestros agentes de código (Claude Code, Antigravity, Copilot, Cursor) para que trabajen en paralelo sin pisarse. Cada tarea se hace en su propia carpeta y rama. Cuando termina, Cauce corre sus tests y la mergea a `main` del repo del hackathon. Todos vemos el mismo tablero.
 
+## Cauce v3: MCP y estado persistente
+
+Desde v3, los agentes pueden usar el servidor MCP de Cauce además de los
+comandos tradicionales. El flujo obligatorio es `next_task` al tomar una tarea
+y `finish` al cerrarla:
+
+```bash
+cd orchestration
+python -m core.mcp --list
+```
+
+`next_task` entrega el contrato v1, el scope, la memoria relevante, los
+handoffs, el slice del grafo y recursos de la biblioteca. `finish` recibe el
+resultado, ejecuta los tests declarados y hace el merge. Las herramientas
+opcionales son `report`, `events`, `board`, `remember`, `locate`, `impact`,
+`slice` y `library`. Configura el cliente desde
+`orchestration/core/mcp/README.md`.
+
+El claim sigue sincronizado por Git y se protege con el lock de Cauce.
+Lecturas rápidas, memoria, eventos, grafo y biblioteca quedan en estado local:
+SQLite en `orchestration/state/<repo>.db`, con reinicio automático del espejo
+desde `tasks.yaml`. Los eventos por tarea son JSONL con cursor en bytes. El
+grafo persistente se actualiza con:
+
+```bash
+cd orchestration
+python -m core.graph_index reindex
+python -m core.graph_index reindex --changed
+```
+
+Usa `locate` para encontrar un símbolo o archivo, `impact` para calcular qué
+puede romper un cambio y `slice` para obtener solo el código necesario. No
+hace falta explorar el repositorio completo para empezar una tarea. La
+biblioteca colectiva entrega checklists, patrones y plantillas aprobados por
+recurso.
+
+## Modo auto
+
+El modo auto empieza varios agentes sin revisión humana entre ciclos:
+
+```bash
+./orchestration/scripts/auto.sh start             # claude codex agy opencode
+./orchestration/scripts/auto.sh start claude codex
+./orchestration/scripts/auto.sh status
+./orchestration/scripts/auto.sh logs claude
+./orchestration/scripts/auto.sh stop
+```
+
+Cada agente reclama, trabaja en su worktree y ejecuta el mismo finish que el
+modo manual. Los cambios sueltos se commitean, los fallos se registran y se
+relanzan hasta `CAUCE_AUTO_MAX_ATTEMPTS` intentos (3 por defecto). Una tarea
+que pasa el límite queda reclamada para revisión humana. `stop` termina las
+sesiones actuales y conserva las tareas; `start` las retoma.
+
 ## 1. Requisitos
 
 1. macOS, Linux o WSL.

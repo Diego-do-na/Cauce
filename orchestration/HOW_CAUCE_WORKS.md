@@ -16,6 +16,64 @@ the mechanical ground truth that style is built on.
 
 ---
 
+## Cauce v3: mechanical extension
+
+Cauce v3 adds a FastMCP interface and a local read model, but it does not
+replace the existing board or finish semantics:
+
+- `next_task(agent?, owner?, task_id?)` is the agent entry point. It can
+  return an existing claim or call the existing claim machinery; it never
+  bypasses dependencies or scope conflicts. The returned payload is frozen
+  as contract v1 (`schema_version: "1.0"`).
+- `finish(result)` accepts a validated finish payload. Its `done` path writes
+  the handoff and invokes `finish_task.py`; `failed`, `blocked` and
+  `needs_split` use the existing event/task APIs. Rejection preserves the
+  claimed task and returns the script error.
+- `report`, `events`, `board`, `remember`, `locate`, `impact`, `slice` and
+  `library` are read/reporting or optional-query tools. Graph and library
+  tools are registered as separate modules without changing the MCP server.
+
+The claim remains the Git-serialized operation. For every other read,
+Cauce v3 uses SQLite (`core/store`) as a persistent mirror of `tasks.yaml`
+and as storage for memory, events, graph nodes/edges, summaries and library
+indexes. Opening or reading the store resynchronizes the task mirror when
+the board file changed; `tasks.yaml` remains the shared source of truth.
+The default database is `orchestration/state/<repo>.db`; `CAUCE_STATE_DB`
+overrides it.
+
+Per-task events are JSONL files under `orchestration/state/events/`. Appends
+are file-locked and reads use byte cursors. This is the live event stream
+used by MCP `events` and can feed SSE; it is separate from the SQLite task
+mirror.
+
+The persistent graph uses a hash per file to reparse only changed files.
+The tools use that index for `locate`, `impact` and `slice`:
+
+```bash
+cd orchestration
+python -m core.graph_index reindex
+python -m core.graph_index reindex --changed
+```
+
+The library is a separate cross-project resource index. `next_task` may
+include selected resources, and the MCP `library` tool selects by stack,
+kind and tags. Ingest proposals are not automatically trusted; the approved
+library flow installs resources into `library/`.
+
+`./orchestration/scripts/auto.sh` is an operator wrapper, not a new board:
+it launches an independent loop per agent. The loop reclaims existing work,
+otherwise calls `claim_task.py`, runs the agent in its worktree, commits
+leftover changes, calls `finish_task.py`, and retries failures with the
+existing attempt/tier mechanism. It is bounded by
+`CAUCE_AUTO_MAX_ATTEMPTS` (3) and `CAUCE_AUTO_TIMEOUT` (3600 seconds).
+Stopping auto leaves a task claimed; restarting resumes it.
+
+The existing `work.sh`, `finish.sh`, `autopilot.sh` and `fleet.sh` remain
+supported. MCP and SQLite are additional interfaces over the same scripts,
+locks, scope checks, tests and merges documented below.
+
+---
+
 ## 1. Claiming is poll-based and routed. There is no reservation.
 
 `claim_task.py` considers every task that is `status: todo` with every
