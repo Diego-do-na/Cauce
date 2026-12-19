@@ -2,18 +2,236 @@
 
 from __future__ import annotations
 
+import asyncio
+import codecs
 import importlib.util
 import json
 import os
+import queue
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode, urlsplit
 
 import pytest
-from fastapi.testclient import TestClient
+
+try:
+    from fastapi.testclient import TestClient as _FastAPITestClient
+except (ImportError, RuntimeError):
+    _FastAPITestClient = None
+
+
+class _CaseInsensitiveHeaders:
+    def __init__(self, raw_headers: list[tuple[bytes, bytes]]) -> None:
+        self._items: dict[str, str] = {}
+        for k, v in raw_headers:
+            key = k.decode("latin-1").lower()
+            val = v.decode("latin-1")
+            self._items[key] = f"{self._items[key]}, {val}" if key in self._items else val
+
+    def __getitem__(self, key: str) -> str:
+        return self._items[key.lower()]
+
+    def get(self, key: str, default: str | None = None) -> str | None:
+        return self._items.get(key.lower(), default)
+
+    def __contains__(self, key: object) -> bool:
+        return isinstance(key, str) and key.lower() in self._items
+
+
+class _BufferedResponse:
+    def __init__(self, status_code: int, headers: _CaseInsensitiveHeaders, body: bytes) -> None:
+        self.status_code = status_code
+        self.headers = headers
+        self.content = body
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8")
+
+
+class _ASGIStreamResponse:
+    def __init__(
+        self,
+        status_code: int,
+        headers: _CaseInsensitiveHeaders,
+        out_queue: queue.Queue[tuple[str, Any]],
+        disconnect: Any,
+        thread: threading.Thread,
+        timeout: float = 5.0,
+    ) -> None:
+        self.status_code = status_code
+        self.headers = headers
+        self._out_queue = out_queue
+        self._disconnect = disconnect
+        self._thread = thread
+        self._timeout = timeout
+        self._closed = False
+
+    def iter_bytes(self) -> Iterator[bytes]:
+        while True:
+            kind, payload = self._out_queue.get(timeout=self._timeout)
+            if kind == "body":
+                chunk, more_body = payload
+                if chunk:
+                    yield chunk
+                if not more_body:
+                    break
+            elif kind == "done":
+                break
+            elif kind == "error":
+                raise payload
+
+    def iter_lines(self) -> Iterator[str]:
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        buf = ""
+        for chunk in self.iter_bytes():
+            buf += decoder.decode(chunk)
+            while "\n" in buf:
+                line, buf = buf.split("\n", 1)
+                yield line[:-1] if line.endswith("\r") else line
+        buf += decoder.decode(b"", final=True)
+        if buf:
+            yield buf[:-1] if buf.endswith("\r") else buf
+
+    def read(self) -> bytes:
+        return b"".join(self.iter_bytes())
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._disconnect()
+        self._thread.join(timeout=self._timeout)
+
+
+class _ASGIClient:
+    """Minimal in-process ASGI TestClient fallback when starlette's httpx/httpx2
+    dependency is not installed in the test virtualenv."""
+
+    __test__ = False
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    @contextmanager
+    def stream(
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> Iterator[_ASGIStreamResponse]:
+        split = urlsplit(url)
+        query_parts = [split.query] if split.query else []
+        if params:
+            query_parts.append(urlencode(params, doseq=True))
+        query_string = "&".join(query_parts)
+
+        req_headers = [(k.lower().encode("latin-1"), str(v).encode("latin-1")) for k, v in (headers or {}).items()]
+        if not any(k == b"host" for k, _ in req_headers):
+            req_headers.append((b"host", b"testserver"))
+
+        scope: dict[str, Any] = {
+            "type": "http",
+            "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1",
+            "method": method.upper(),
+            "scheme": "http",
+            "path": split.path or "/",
+            "raw_path": (split.path or "/").encode("ascii"),
+            "query_string": query_string.encode("ascii"),
+            "root_path": "",
+            "headers": req_headers,
+            "client": ("testclient", 50000),
+            "server": ("testserver", 80),
+        }
+
+        out_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+        loop_ready = threading.Event()
+        state: dict[str, Any] = {"loop": None, "recv_queue": None, "disconnected": False}
+
+        def runner() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            recv_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            recv_queue.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+            state["loop"] = loop
+            state["recv_queue"] = recv_queue
+            loop_ready.set()
+
+            async def receive() -> dict[str, Any]:
+                if state["disconnected"] and recv_queue.empty():
+                    return {"type": "http.disconnect"}
+                msg = await recv_queue.get()
+                if msg.get("type") == "http.disconnect":
+                    state["disconnected"] = True
+                return msg
+
+            async def send(message: dict[str, Any]) -> None:
+                mtype = message["type"]
+                if mtype == "http.response.start":
+                    out_queue.put(("start", (message["status"], message.get("headers", []))))
+                elif mtype == "http.response.body":
+                    out_queue.put(("body", (message.get("body", b""), bool(message.get("more_body", False)))))
+
+            try:
+                loop.run_until_complete(self.app(scope, receive, send))
+                out_queue.put(("done", None))
+            except BaseException as exc:  # noqa: BLE001
+                out_queue.put(("error", exc))
+            finally:
+                loop.close()
+
+        thread = threading.Thread(target=runner, daemon=True)
+        thread.start()
+        loop_ready.wait(timeout=5.0)
+
+        def disconnect() -> None:
+            state["disconnected"] = True
+            loop = state.get("loop")
+            rq = state.get("recv_queue")
+            if loop is not None and rq is not None and not loop.is_closed():
+                try:
+                    loop.call_soon_threadsafe(rq.put_nowait, {"type": "http.disconnect"})
+                except RuntimeError:
+                    pass
+
+        kind, payload = out_queue.get(timeout=5.0)
+        if kind == "error":
+            thread.join(timeout=5.0)
+            raise payload
+        assert kind == "start", f"unexpected ASGI message before response start: {kind}"
+        status, raw_headers = payload
+        resp = _ASGIStreamResponse(
+            status_code=status,
+            headers=_CaseInsensitiveHeaders(raw_headers),
+            out_queue=out_queue,
+            disconnect=disconnect,
+            thread=thread,
+        )
+        try:
+            yield resp
+        finally:
+            resp.close()
+
+    def get(
+        self,
+        url: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        headers: Mapping[str, str] | None = None,
+    ) -> _BufferedResponse:
+        with self.stream("GET", url, params=params, headers=headers) as resp:
+            return _BufferedResponse(resp.status_code, resp.headers, resp.read())
+
+
+TestClient = _FastAPITestClient if _FastAPITestClient is not None else _ASGIClient
 
 os.environ.setdefault("CAUCE_NO_DOTENV", "1")
 
