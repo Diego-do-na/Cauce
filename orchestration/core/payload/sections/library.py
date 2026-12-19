@@ -1,19 +1,21 @@
-"""``library``: cross-project resources for this project's stack.
-PLACEHOLDER: B03 fills it.
+"""``library``: cross-project resources for this task's stack.
 
-Contract: return ``[{"id", "kind", "title", "body", "stack"?}]`` or None.
-Keep it stable across the project's tasks (it sits before ``task`` in the
-payload, inside the cached prefix). If the result depends on something the
-(commit, task, board) cache key does not see, such as the library index
-version, pass ``cache_key=`` to ``register``. The builder trims to ``budget``."""
+Selection lives in ``core.library.deliver`` (stack inferred from the task's
+scope and text, ranked by stack/tag overlap, trimmed to ``budget`` characters).
+Returns None when there is no library or nothing matches; the contract's
+``library`` is then ``[]``. The cache key is the library's content hashes, so
+editing a resource invalidates the cached payload."""
 
 from __future__ import annotations
 
 from typing import Any
 
+from ...library import deliver
 from ..registry import Ctx, register
 
 
-@register("library", target="library", budget=1000)
+@register("library", target="library", budget=3000,
+          cache_key=lambda ctx: deliver.index_version(ctx.root))
 def build(ctx: Ctx, budget: int) -> list[dict[str, Any]] | None:
-    return None
+    items = deliver.deliver(ctx.root, ctx.task, budget=budget)
+    return items or None
