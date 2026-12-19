@@ -73,6 +73,36 @@
   .agent-meta { font-size: 11.5px; color: var(--text-faint); display: flex; gap: 6px; flex-wrap: wrap; }
   .agent-why { font-size: 11px; color: var(--text-faint); border-top: 1px solid var(--border); padding-top: 6px; margin-top: auto; }
   .agent-why b { color: var(--text-dim); font-weight: 500; }
+  .agent-live { font-size: 11.5px; color: var(--text-dim); background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; display: flex; align-items: center; gap: 6px; overflow: hidden; }
+  .agent-live .live-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+
+  /* live events panel */
+  .live-panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; margin-bottom: 26px; }
+  .live-tabs { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+  .live-tab { font-size: 11.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text-dim); cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: border-color 120ms, background 120ms; }
+  .live-tab:hover { border-color: var(--border-strong); color: var(--text); }
+  .live-tab.active { border-color: var(--accent); background: var(--accent-dim); color: var(--accent-strong); }
+  .live-tab .tab-count { font-family: var(--font-mono); font-size: 10.5px; opacity: 0.8; }
+  .live-feed { max-height: 260px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
+  .live-feed.drawer-feed { max-height: 300px; }
+  .ev-row { display: grid; grid-template-columns: 64px auto 1fr; gap: 8px; align-items: baseline; padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: 12.5px; }
+  .ev-row:last-child { border-bottom: none; }
+  .ev-row.compact { grid-template-columns: 60px auto 1fr; }
+  .ev-ts { font-family: var(--font-mono); font-size: 11px; color: var(--text-faint); white-space: nowrap; }
+  .ev-badges { display: flex; gap: 5px; align-items: center; flex-wrap: nowrap; }
+  .ev-type { font-family: var(--font-mono); font-size: 10.5px; padding: 0 6px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
+  .ev-type.session_start { color: var(--accent-strong); border-color: var(--accent-dim); background: var(--accent-dim); }
+  .ev-type.tool { color: #c9a7ff; border-color: rgba(201,167,255,0.28); background: rgba(201,167,255,0.10); }
+  .ev-type.message { color: var(--text-dim); background: var(--surface-2); }
+  .ev-type.test { color: var(--amber); border-color: var(--amber-dim); background: var(--amber-dim); }
+  .ev-type.commit, .ev-type.finish { color: var(--green); border-color: var(--green-dim); background: var(--green-dim); }
+  .ev-type.error { color: var(--red); border-color: var(--red-dim); background: var(--red-dim); }
+  .ev-body { color: var(--text-dim); word-break: break-word; min-width: 0; }
+  .ev-body code { font-family: var(--font-mono); font-size: 11.5px; color: var(--text); }
+  .ev-empty { color: var(--text-faint); font-size: 12px; padding: 14px 12px; }
+  .sse-chip { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-faint); background: var(--surface); display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+  .sse-chip.live { color: var(--green); border-color: var(--green-dim); background: var(--green-dim); }
+  .sse-chip.warn { color: var(--amber); border-color: var(--amber-dim); background: var(--amber-dim); }
 
   .board { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; margin-bottom: 26px; }
   .column { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; min-height: 120px; max-height: 620px; overflow-y: auto; }
@@ -146,6 +176,7 @@
     </div>
     <div class="head-right">
       <input id="search" placeholder="Filter tasks (id, title, owner)" autocomplete="off">
+      <span class="sse-chip" id="sse-chip"><span class="status-dot" id="sse-dot"></span><span id="sse-label">SSE connecting</span></span>
       <span class="status-dot" id="status-dot"></span>
       <span id="last-updated">connecting</span>
     </div>
@@ -168,6 +199,12 @@
 
   <h2 class="section">Agents <span class="hint">what each one is doing, and what the router hands it next</span></h2>
   <div class="agents" id="agents"><div class="empty-hint">Loading</div></div>
+
+  <h2 class="section">Live activity by task <span class="hint">real-time agent events via SSE</span></h2>
+  <div class="live-panel" id="live-panel">
+    <div class="live-tabs" id="live-tabs"></div>
+    <div class="live-feed" id="live-feed"><div class="ev-empty">Waiting for agent events...</div></div>
+  </div>
 
   <h2 class="section">Board</h2>
   <div class="board" id="board">
@@ -195,12 +232,146 @@
 <script>
   const POLL_MS = 5000;
   const STALE_MIN = 45;
+  const MAX_GLOBAL_EVENTS = 1000;
+  const MAX_TASK_EVENTS = 400;
   let lastSnapshot = null;
   let state = null;
+  let selectedLiveTask = null;
+  let allEvents = [];
+  const eventsByTask = {};
+  const seenEventKeys = new Set();
+  let drawerEventSource = null;
+  let drawerTaskId = null;
+  let drawerEvents = [];
+  let drawerSeenKeys = new Set();
+  let drawerOpenToken = 0;
 
   const $ = id => document.getElementById(id);
   function esc(s) {
     return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  }
+  function fmtEventTime(ts) {
+    if (!ts) return "";
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return String(ts).slice(11, 19);
+    return d.toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+  function eventSummary(ev) {
+    const type = ev.type || "";
+    const d = ev.data;
+    if (d == null) return type || "event";
+    if (typeof d === "string") return d;
+    if (typeof d !== "object") return String(d);
+    if (type === "tool") {
+      const name = d.name || d.tool || "tool";
+      return d.status ? `${name} (${d.status})` : String(name);
+    }
+    if (type === "session_start") {
+      const parts = [];
+      if (d.model) parts.push(`model ${d.model}`);
+      if (d.attempt) parts.push(`attempt ${d.attempt}`);
+      if (d.session_id) parts.push(`session ${String(d.session_id).slice(0, 8)}`);
+      return parts.join(" · ") || "session started";
+    }
+    if (type === "message") return String(d.text || d.message || JSON.stringify(d));
+    if (type === "error") return String(d.text || d.message || d.error || JSON.stringify(d));
+    if (type === "commit") return [d.hash, d.message || d.text].filter(Boolean).join(" ") || JSON.stringify(d);
+    if (type === "test") return [d.status, d.command || d.text || (d.passed === true ? "passed" : d.passed === false ? "failed" : "")].filter(Boolean).join(" · ") || JSON.stringify(d);
+    if (type === "finish") return String(d.status || d.summary || d.text || "finished");
+    return String(d.text || d.message || d.name || JSON.stringify(d));
+  }
+  function eventAgent(ev) {
+    return (ev && ev.data && typeof ev.data === "object" && ev.data.agent) ? String(ev.data.agent) : "";
+  }
+  function eventKey(ev) {
+    return `${ev.ts || ""}|${ev.task_id || ""}|${ev.type || ""}|${JSON.stringify(ev.data ?? null)}`;
+  }
+  function renderEventRow(ev, { showTask = true, compact = false } = {}) {
+    const type = ev.type || "message";
+    const agent = eventAgent(ev);
+    const summary = eventSummary(ev);
+    const trimmed = summary.length > 260 ? summary.slice(0, 260) + "…" : summary;
+    return `<div class="ev-row${compact ? " compact" : ""}">
+      <span class="ev-ts">${esc(fmtEventTime(ev.ts))}</span>
+      <span class="ev-badges">
+        ${showTask ? `<span class="link" data-id="${esc(ev.task_id)}">${esc(ev.task_id)}</span>` : ""}
+        <span class="ev-type ${esc(type)}">${esc(type)}</span>
+        ${agent ? `<span class="pill mono">${esc(agent)}</span>` : ""}
+      </span>
+      <span class="ev-body">${type === "tool" ? `<code>${esc(trimmed)}</code>` : esc(trimmed)}</span>
+    </div>`;
+  }
+  function scrollPinned(el, fn) {
+    const nearBottom = (el.scrollHeight - el.scrollTop - el.clientHeight) < 36;
+    fn();
+    if (nearBottom) el.scrollTop = el.scrollHeight;
+  }
+  function renderLivePanel() {
+    const tabsEl = $("live-tabs");
+    const feedEl = $("live-feed");
+    if (!tabsEl || !feedEl) return;
+    const claimedIds = (state && state.columns && state.columns.claimed ? state.columns.claimed.map(t => t.id) : []);
+    const taskIds = [...new Set([...claimedIds, ...Object.keys(eventsByTask)])];
+    if (selectedLiveTask && !taskIds.includes(selectedLiveTask)) selectedLiveTask = null;
+    const tabs = [
+      `<button class="live-tab${selectedLiveTask === null ? " active" : ""}" data-live-task="">All tasks <span class="tab-count">${allEvents.length}</span></button>`,
+      ...taskIds.map(tid => {
+        const list = eventsByTask[tid] || [];
+        const active = selectedLiveTask === tid ? " active" : "";
+        return `<button class="live-tab${active}" data-live-task="${esc(tid)}">${esc(tid)} <span class="tab-count">${list.length}</span></button>`;
+      }),
+    ];
+    if (selectedLiveTask) {
+      tabs.push(`<button class="btn" data-id="${esc(selectedLiveTask)}" style="margin-left:auto">Open ${esc(selectedLiveTask)} details</button>`);
+    }
+    tabsEl.innerHTML = tabs.join("");
+    const items = selectedLiveTask ? (eventsByTask[selectedLiveTask] || []) : allEvents;
+    scrollPinned(feedEl, () => {
+      feedEl.innerHTML = items.length
+        ? items.slice(-200).map(ev => renderEventRow(ev, { showTask: selectedLiveTask === null })).join("")
+        : `<div class="ev-empty">${selectedLiveTask ? `No live events yet for ${esc(selectedLiveTask)}.` : "Waiting for agent events..."}</div>`;
+    });
+  }
+  function updateAgentLiveBadges(taskId) {
+    const list = eventsByTask[taskId] || [];
+    const latest = list[list.length - 1];
+    if (!latest) return;
+    document.querySelectorAll("[data-agent-live]").forEach(el => {
+      if (el.dataset.agentLive !== taskId) return;
+      const type = latest.type || "message";
+      el.innerHTML = `<span class="ev-type ${esc(type)}">${esc(type)}</span><span class="live-text">${esc(eventSummary(latest))}</span><span class="ev-ts">${esc(fmtEventTime(latest.ts))}</span>`;
+    });
+  }
+  function ingestLiveEvent(ev) {
+    if (!ev || !ev.task_id) return;
+    const key = eventKey(ev);
+    if (seenEventKeys.has(key)) return;
+    seenEventKeys.add(key);
+    allEvents.push(ev);
+    if (allEvents.length > MAX_GLOBAL_EVENTS) allEvents.splice(0, allEvents.length - MAX_GLOBAL_EVENTS);
+    const list = (eventsByTask[ev.task_id] = eventsByTask[ev.task_id] || []);
+    list.push(ev);
+    if (list.length > MAX_TASK_EVENTS) list.splice(0, list.length - MAX_TASK_EVENTS);
+    renderLivePanel();
+    updateAgentLiveBadges(ev.task_id);
+  }
+  function connectGlobalSSE() {
+    if (typeof EventSource === "undefined") return;
+    const es = new EventSource("/api/events/stream");
+    const chip = $("sse-chip"), dot = $("sse-dot"), lbl = $("sse-label");
+    es.onopen = () => {
+      chip.className = "sse-chip live";
+      dot.classList.add("live");
+      lbl.textContent = "SSE live";
+    };
+    es.onmessage = msg => {
+      try { ingestLiveEvent(JSON.parse(msg.data)); } catch (e) {}
+    };
+    es.onerror = () => {
+      chip.className = "sse-chip warn";
+      dot.classList.remove("live");
+      lbl.textContent = "SSE reconnecting";
+    };
   }
   function mins(m) {
     if (m == null) return "";
@@ -264,6 +435,13 @@
               ${l.attempts ? `<span class="pill warn">attempt ${l.attempts + 1}</span>` : ""}
               ${l.unlocks ? `<span class="pill unlock">unlocks ${l.unlocks}</span>` : ""}
             </div>
+            <div class="agent-live" data-agent-live="${esc(l.id)}">${(() => {
+              const evs = eventsByTask[l.id] || [];
+              const latest = evs[evs.length - 1];
+              if (!latest) return `<span class="faint">no live events yet</span>`;
+              const type = latest.type || "message";
+              return `<span class="ev-type ${esc(type)}">${esc(type)}</span><span class="live-text">${esc(eventSummary(latest))}</span><span class="ev-ts">${esc(fmtEventTime(latest.ts))}</span>`;
+            })()}</div>
             <div class="agent-why">last commit <b>${esc(l.last_commit || "none yet")}</b>${l.tokens != null ? ` · <b>${fmtTok(l.tokens)}</b> tokens` : ""} · ${esc(l.owner)}</div>
           </div>`;
         }).join("");
@@ -318,6 +496,7 @@
     column("claimed", cols.claimed || [], "Nobody working.");
     column("done", (cols.done || []).slice().reverse(), "Nothing done yet.");
     renderAgents(data);
+    renderLivePanel();
     renderStats(data);
     if (data.insights_error) showError("Insights unavailable: " + data.insights_error);
   }
@@ -347,12 +526,69 @@
     }
   }
 
+  function closeDrawerSSE() {
+    if (drawerEventSource) {
+      drawerEventSource.close();
+      drawerEventSource = null;
+    }
+    drawerTaskId = null;
+    drawerEvents = [];
+    drawerSeenKeys = new Set();
+  }
+  function renderDrawerEvents() {
+    const feed = $("drawer-events-feed");
+    const count = $("drawer-events-count");
+    if (!feed) return;
+    if (count) count.textContent = String(drawerEvents.length);
+    scrollPinned(feed, () => {
+      feed.innerHTML = drawerEvents.length
+        ? drawerEvents.slice(-300).map(ev => renderEventRow(ev, { showTask: false, compact: true })).join("")
+        : `<div class="ev-empty">No events recorded for this task yet. Listening live...</div>`;
+    });
+  }
+  function connectDrawerSSE(taskId) {
+    closeDrawerSSE();
+    if (typeof EventSource === "undefined") return;
+    drawerTaskId = taskId;
+    const status = $("drawer-sse-status");
+    const es = new EventSource("/api/events/stream?task_id=" + encodeURIComponent(taskId));
+    drawerEventSource = es;
+    es.onopen = () => {
+      if (drawerTaskId === taskId && status) {
+        status.className = "sse-chip live";
+        status.textContent = "live";
+        renderDrawerEvents();
+      }
+    };
+    es.onmessage = msg => {
+      if (drawerTaskId !== taskId) return;
+      try {
+        const ev = JSON.parse(msg.data);
+        const key = eventKey(ev);
+        if (drawerSeenKeys.has(key)) return;
+        drawerSeenKeys.add(key);
+        drawerEvents.push(ev);
+        if (drawerEvents.length > MAX_TASK_EVENTS) drawerEvents.splice(0, drawerEvents.length - MAX_TASK_EVENTS);
+        renderDrawerEvents();
+      } catch (e) {}
+    };
+    es.onerror = () => {
+      if (drawerTaskId === taskId && status) {
+        status.className = "sse-chip warn";
+        status.textContent = "reconnecting";
+      }
+    };
+  }
+
   async function openTask(id) {
+    const token = ++drawerOpenToken;
+    closeDrawerSSE();
     $("drawer-body").innerHTML = `<div class="empty-hint">Loading ${esc(id)}</div>`;
     $("drawer").classList.add("open"); $("scrim").classList.add("open");
     try {
       const res = await fetch("/api/task/" + encodeURIComponent(id));
       const d = await res.json();
+      if (token !== drawerOpenToken) return;
       if (!res.ok) throw new Error(d.error || "error");
       const t = d.task, h = t.handoff || {};
       const deps = (t.depends_on || []).map(x => `<span class="link" data-id="${esc(x)}">${esc(x)}</span>`).join(", ") || "none";
@@ -367,6 +603,8 @@
           ${t.suggested_model ? `<span class="pill mono">${esc(t.suggested_model)}</span>` : ""}
           ${(t.agents || []).length ? `<span class="pill">agents: ${esc(t.agents.join(", "))}</span>` : ""}
         </div>
+        <h4 style="display:flex;align-items:center;gap:8px">Live events <span class="column-count" id="drawer-events-count">0</span> <span class="sse-chip" id="drawer-sse-status">connecting</span></h4>
+        <div class="live-feed drawer-feed" id="drawer-events-feed"><div class="ev-empty">Connecting to event stream...</div></div>
         <h4>Description</h4><p style="white-space:pre-wrap">${esc(t.description)}</p>
         <h4>Scope</h4><ul>${(t.scope || []).map(s => `<li class="mono-dim">${esc(s)}</li>`).join("")}</ul>
         <h4>Depends on</h4><p>${deps}</p>
@@ -384,11 +622,13 @@
           <button class="btn" data-act="checkpoint" data-task="${esc(t.id)}">Checkpoint</button>` : ""}
           <button class="btn" data-act="note" data-task="${esc(t.id)}">Add note</button></div>` : ""}
         ${d.prompt ? `<h4>Prompt the agent gets</h4><pre>${esc(d.prompt)}</pre>` : ""}`;
+      connectDrawerSSE(t.id);
     } catch (err) {
+      if (token !== drawerOpenToken) return;
       $("drawer-body").innerHTML = `<div class="error-banner show">${esc(err.message)}</div>`;
     }
   }
-  function closeDrawer() { $("drawer").classList.remove("open"); $("scrim").classList.remove("open"); }
+  function closeDrawer() { drawerOpenToken++; closeDrawerSSE(); $("drawer").classList.remove("open"); $("scrim").classList.remove("open"); }
 
   let actionsEnabled = false;
   fetch("/api/actions").then(r => r.json()).then(d => { actionsEnabled = !!d.enabled; }).catch(() => {});
@@ -414,6 +654,8 @@
   }
 
   document.addEventListener("click", e => {
+    const tab = e.target.closest("[data-live-task]");
+    if (tab) { selectedLiveTask = tab.dataset.liveTask || null; renderLivePanel(); return; }
     const b = e.target.closest("[data-act]");
     if (b) { act(b.dataset.act, b.dataset.task); return; }
     const el = e.target.closest("[data-id]");
@@ -427,6 +669,8 @@
   });
   $("search").addEventListener("input", () => state && render(state));
 
+  renderLivePanel();
+  connectGlobalSSE();
   refresh();
   setInterval(refresh, POLL_MS);
 </script>
