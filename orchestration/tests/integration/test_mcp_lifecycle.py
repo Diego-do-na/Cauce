@@ -1,14 +1,13 @@
 """C11: two independent stdio sessions sharing only on-disk project state."""
 import asyncio
 from contextlib import asynccontextmanager
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
 import pytest
 import yaml
 
@@ -71,8 +70,27 @@ Check rounding.
 
 @asynccontextmanager
 async def client(state):
-    params = StdioServerParameters(command=sys.executable,
-                                   args=[str(Path(__file__).with_name("stdio_server.py")), str(state)])
+    args = [str(Path(__file__).with_name("stdio_server.py")), str(state)]
+    if find_spec("mcp") is None:
+        # Minimal environments still exercise every tool and process restart.
+        # Only the SDK handshake and wire format require the mcp dependency.
+        with subprocess.Popen([sys.executable, *args, "--registry"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+            async def invoke(name, **kwargs):
+                print(json.dumps([name, kwargs]), file=proc.stdin, flush=True)
+                line = proc.stdout.readline()
+                assert line, f"Registry process exited during {name}"
+                return json.loads(line)
+
+            yield invoke
+            proc.stdin.close()
+            assert proc.wait(timeout=10) == 0
+        return
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    params = StdioServerParameters(command=sys.executable, args=args)
     async with stdio_client(params) as streams, ClientSession(*streams) as session:
         await session.initialize()
 

@@ -1,4 +1,5 @@
-"""Run production FastMCP against disposable state, without orchestration scripts."""
+"""Run FastMCP or its tool registry against disposable state."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -7,12 +8,12 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from core import events
-from core.mcp import backend, server
+from core.mcp import backend, registry, server
 from core.memory import MemoryStore
 from core.store import Store
 
 
-def serve(state: Path):
+def serve(state: Path, *, registry_only=False):
     root = state / "main"
     board = state / "board.yaml"
     events.EVENTS_DIR = state / "events"
@@ -41,8 +42,13 @@ def serve(state: Path):
 
     with Store.open(state / "state.db", tasks_file=board) as store:
         backend.use(backend.Backend(store=store, root=root, runner=run))
-        server.main([])
+        if registry_only:
+            for line in sys.stdin:
+                name, kwargs = json.loads(line)
+                print(json.dumps(registry.get(name).fn(**kwargs)), flush=True)
+        else:
+            raise SystemExit(server.main([]))
 
 
 if __name__ == "__main__":
-    serve(Path(sys.argv[1]))
+    serve(Path(sys.argv[1]), registry_only="--registry" in sys.argv[2:])
