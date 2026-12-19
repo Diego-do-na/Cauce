@@ -8,6 +8,64 @@ leave running is the boss dashboard (a read-only monitor); every script
 under `orchestration/scripts/` is a short-lived command run by whoever
 needs it, or by the wrapper scripts below on your behalf.
 
+## Cauce v3: MCP, persistent state and a code-aware agent
+
+Cauce v3 keeps Git as the shared source of truth, but agents no longer need
+to scan `tasks.yaml` or call the git-based scripts directly. They connect to
+the FastMCP server with stdio and use the v1 contract:
+
+```bash
+cd orchestration
+python -m core.mcp --list
+python -m core.mcp
+```
+
+The primary tools are `next_task` and `finish`. `next_task` claims work and
+returns the task, relevant project memory, dependency handoffs, graph slice
+and selected library resources. `finish` validates the result, writes the
+handoff, runs the declared tests and merges a completed task. Optional tools
+are `report`, `events`, `board`, `remember`, `locate`, `impact`, `slice` and
+`library`. Claude Code, Codex CLI and opencode configuration examples are in
+[`orchestration/core/mcp/README.md`](orchestration/core/mcp/README.md).
+
+Persistent local state lives in SQLite under
+`orchestration/state/<repo>.db` (override with `CAUCE_STATE_DB`). It mirrors
+the board and stores memory, event indexes, the graph, module summaries and
+the library index. The store rebuilds its task mirror from `tasks.yaml` when
+it opens or detects a board change. Git still serializes and distributes
+claims: the MCP claim path uses the existing `claim_task.py` lock, and finish
+uses `finish_task.py`.
+
+The graph is built and updated by
+`python -m core.graph_index reindex [--changed]`. The MCP tools `locate`,
+`impact` and `slice` query that index, so an agent can receive only the code
+needed for its scope instead of searching the whole repository. The graph
+and library sections use the frozen `schema_version: "1.0"` contract under
+`orchestration/core/contract/`.
+
+Events are append-only JSONL files in `orchestration/state/events/<task>.jsonl`.
+`report` and `events` use byte cursors, and SSE can expose the same events to
+the dashboard. Library resources come from `library/` and are selected for
+the task's stack, kind and tags; additions require the controlled ingest and
+approval flow.
+
+The unmanned mode is:
+
+```bash
+./orchestration/scripts/auto.sh setup
+./orchestration/scripts/auto.sh start             # claude codex agy opencode
+./orchestration/scripts/auto.sh start claude codex
+./orchestration/scripts/auto.sh status
+./orchestration/scripts/auto.sh logs claude
+./orchestration/scripts/auto.sh stop
+```
+
+`auto.sh` launches one loop per agent. A loop claims an eligible task, starts
+the agent in its worktree, commits leftover changes if needed, runs finish,
+and retries failures up to `CAUCE_AUTO_MAX_ATTEMPTS` (default 3). Sessions
+have a `CAUCE_AUTO_TIMEOUT` limit (default 3600 seconds). It can be stopped;
+claimed tasks remain available to resume when `start` is run again.
+
 ```
                     ┌───────────────────────┐
                     │   GitHub (origin)     │
