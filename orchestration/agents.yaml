@@ -57,6 +57,21 @@ agents:
     models: {light: "", standard: gemini-3.8-flash-high, heavy: gemini-4-argon-high}
     effort: {light: low, standard: medium, heavy: high}
 
+  # Codex CLI (OpenAI). Empty models = the CLI's own default (your ChatGPT plan).
+  # Auto mode runs `codex exec --full-auto`: sandboxed, writes only inside the worktree.
+  codex:
+    cost: 3
+    strengths: [backend, refactor, tests, data]
+    models: {light: "", standard: "", heavy: ""}
+
+  # opencode with a LOCAL model (Magnitude / Ollama). One task at a time: a 24 GB
+  # machine serves one request at once. Pin the model with CAUCE_OPENCODE_MODEL
+  # (provider/model, as `opencode models` prints it). Cost 0: no paid tokens.
+  opencode:
+    cost: 0
+    strengths: [docs, tests]
+    models: {light: "", standard: "", heavy: ""}
+
 # Router knobs. CAUCE_ROUTER=fifo (env or orchestration/.env) switches the
 # whole thing off and restores the old "first eligible task in file order".
 router:

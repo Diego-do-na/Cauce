@@ -19,3 +19,7 @@ orchestration/boards/
 orchestration/.env.bak*
 orchestration/local.yaml
 orchestration/boards/*/shared/
+
+# Modo auto (auto.sh) y estado persistente local de v3
+orchestration/logs/
+orchestration/state/

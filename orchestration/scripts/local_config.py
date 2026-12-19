@@ -29,9 +29,11 @@ import yaml
 LOCAL_FILE = Path(os.environ.get("CAUCE_LOCAL_FILE") or Path(__file__).resolve().parents[1] / "local.yaml")
 
 # Every agent CLI Cauce knows how to drive, in the order the wizard asks.
-SUPPORTED_AGENTS = ("claude", "agy", "copilot", "cursor-agent", "muse")
+SUPPORTED_AGENTS = ("claude", "codex", "agy", "opencode", "copilot", "cursor-agent", "muse")
 AGENT_LABELS = {
     "claude": "Claude Code (claude)",
+    "codex": "OpenAI Codex CLI (codex)",
+    "opencode": "opencode con modelo local (opencode)",
     "agy": "Google Antigravity (agy)",
     "copilot": "GitHub Copilot CLI (copilot)",
     "cursor-agent": "Cursor CLI (cursor-agent)",

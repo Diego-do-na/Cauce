@@ -46,7 +46,7 @@ TIER_LEVEL = {name: i + 1 for i, name in enumerate(TIERS)}
 KINDS = ("frontend", "backend", "tests", "docs", "infra", "data", "refactor", "debug")
 
 # Longest names first, so "cursor-agent" wins over "cursor".
-KNOWN_AGENTS = ("cursor-agent", "copilot", "claude", "cursor", "muse", "agy")
+KNOWN_AGENTS = ("cursor-agent", "copilot", "claude", "cursor", "muse", "agy", "codex", "opencode")
 
 MODEL_TO_TIER = {
     "haiku": "light",

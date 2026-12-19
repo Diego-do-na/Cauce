@@ -75,6 +75,112 @@ def build_argv(agent: str, task: dict[str, Any], data: dict[str, Any],
     return argv, settings
 
 
+# ---------------------------------------------------------------------------
+# headless (auto mode): one non interactive run per task, no prompts.
+# Permissions stay limited to the task's worktree; nothing here bypasses a
+# CLI's safety switches. auto_loop.py is the only caller.
+# ---------------------------------------------------------------------------
+
+# Claude Code: tools it may use without asking. Anything else is refused (not
+# asked) under -p, so a session never hangs waiting for a human.
+CLAUDE_ALLOWED = [
+    "Read", "Edit", "Write", "Glob", "Grep", "TodoWrite",
+    "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git add:*)",
+    "Bash(git commit:*)", "Bash(git show:*)", "Bash(git restore:*)", "Bash(git mv:*)",
+    "Bash(python:*)", "Bash(python3:*)", "Bash(pytest:*)", "Bash(pip install:*)",
+    "Bash(ls:*)", "Bash(cat:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)",
+    "Bash(grep:*)", "Bash(rg:*)", "Bash(find:*)", "Bash(mkdir:*)", "Bash(mv:*)",
+    "Bash(cp:*)", "Bash(touch:*)", "Bash(sed:*)", "Bash(node:*)", "Bash(npm:*)", "Bash(npx:*)",
+]
+CLAUDE_DENIED = ["Bash(git push:*)", "Bash(git reset --hard:*)", "Bash(rm -rf:*)", "Bash(sudo:*)", "WebFetch"]
+
+# opencode (v2 permission rules, last match wins): edit and run commands in
+# the worktree, never outside it, never push, never read secrets.
+OPENCODE_PERMISSIONS = [
+    {"action": "read", "resource": "*", "effect": "allow"},
+    {"action": "edit", "resource": "*", "effect": "allow"},
+    {"action": "glob", "resource": "*", "effect": "allow"},
+    {"action": "grep", "resource": "*", "effect": "allow"},
+    {"action": "shell", "resource": "*", "effect": "allow"},
+    {"action": "question", "resource": "*", "effect": "deny"},
+    {"action": "webfetch", "resource": "*", "effect": "deny"},
+    {"action": "websearch", "resource": "*", "effect": "deny"},
+    {"action": "external_directory", "resource": "*", "effect": "deny"},
+    {"action": "shell", "resource": "git push*", "effect": "deny"},
+    {"action": "shell", "resource": "sudo *", "effect": "deny"},
+    {"action": "shell", "resource": "rm -rf*", "effect": "deny"},
+    {"action": "read", "resource": "*.env", "effect": "deny"},
+]
+
+
+def _opencode_config(dotenv: dict[str, str]) -> str:
+    """OPENCODE_CONFIG_CONTENT for one run: the user's own inline config
+    (CAUCE_OPENCODE_CONFIG, e.g. what Magnitude prints) plus the permission
+    rules above. CAUCE_OPENCODE_PERMS=none sends no rules (older opencode)."""
+    import json
+    import os
+    raw = os.environ.get("CAUCE_OPENCODE_CONFIG") or dotenv.get("CAUCE_OPENCODE_CONFIG") or ""
+    try:
+        cfg = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    perms = (os.environ.get("CAUCE_OPENCODE_PERMS") or dotenv.get("CAUCE_OPENCODE_PERMS") or "v2").strip()
+    if perms == "v2":
+        cfg["permissions"] = list(cfg.get("permissions") or []) + OPENCODE_PERMISSIONS
+    elif perms == "v1":
+        cfg["permission"] = {"edit": "allow", "bash": "allow", "webfetch": "deny", "external_directory": "deny"}
+    return json.dumps(cfg)
+
+
+def build_headless_argv(agent: str, task: dict[str, Any], data: dict[str, Any],
+                        dotenv: dict[str, str] | None = None,
+                        root: Any = None) -> tuple[list[str], dict[str, str], dict[str, str]]:
+    """(argv, extra_env, settings) to run `agent` once on `task` without a TTY."""
+    import os
+    dotenv = dotenv if dotenv is not None else {}
+    settings = launch_settings(agent, task, load_profiles(), dotenv)
+    prompt = build_prompt(task, data, root=root)
+    model, effort = settings["model"], settings["effort"]
+    env: dict[str, str] = {}
+    if agent == "claude":
+        argv = ["claude", "-p", prompt, "--permission-mode", "acceptEdits",
+                "--allowedTools", *CLAUDE_ALLOWED, "--disallowedTools", *CLAUDE_DENIED]
+        if model:
+            argv += ["--model", model]
+    elif agent == "codex":
+        argv = ["codex", "exec", "--full-auto"]
+        if model:
+            argv += ["-m", model]
+        if effort:
+            argv += ["-c", f"model_reasoning_effort={effort}"]
+        argv.append(prompt)
+    elif agent == "opencode":
+        argv = ["opencode", "run"]
+        if model:
+            argv += ["-m", model]
+        argv.append(prompt)
+        env["OPENCODE_CONFIG_CONTENT"] = _opencode_config(dotenv)
+    elif agent == "agy":
+        from agent_caps import headless_flag  # noqa: PLC0415
+        mode = os.environ.get("CAUCE_AGY_MODE") or dotenv.get("CAUCE_AGY_MODE") or "auto"
+        argv = ["agy"]
+        if model:
+            argv += ["--model", model]
+        if effort:
+            argv += ["--effort", effort]
+        argv += ["--mode", mode]
+        flag = headless_flag("agy")
+        argv += [flag, prompt] if flag else ["-i", prompt]
+        settings["headless"] = flag or ""
+    else:
+        from agent_caps import headless_flag  # noqa: PLC0415
+        flag = headless_flag(agent) or "-p"
+        argv = [agent, flag, prompt] + (["--model", model] if model else [])
+    return argv, env, settings
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Print the launch command for an agent on a task.")
     parser.add_argument("--agent", required=True)
