@@ -14,10 +14,13 @@
       "type": "object",
       "properties": {
         "ran": {"type": "boolean"},
-        "passed": {"type": ["boolean", "null"], "description": "null when ran is false."},
+        "passed": {"type": ["boolean", "null"], "description": "Boolean when ran is true, null otherwise."},
         "command": {"type": "string"}
       },
       "required": ["ran", "passed"],
+      "if": {"properties": {"ran": {"const": true}}, "required": ["ran"]},
+      "then": {"properties": {"passed": {"type": "boolean"}}},
+      "else": {"properties": {"passed": {"type": "null"}}},
       "additionalProperties": false
     },
     "lessons": {"type": "array", "items": {"type": "string", "minLength": 1}},
@@ -49,14 +52,6 @@
   },
   "required": ["schema_version", "task_id", "status", "summary", "files_changed", "tests", "lessons", "subtasks_proposed", "usage"],
   "additionalProperties": false,
-  "allOf": [
-    {
-      "if": {"properties": {"status": {"const": "needs_split"}}, "required": ["status"]},
-      "then": {"properties": {"subtasks_proposed": {"minItems": 1}}}
-    },
-    {
-      "if": {"properties": {"tests": {"properties": {"ran": {"const": false}}, "required": ["ran"]}}, "required": ["tests"]},
-      "then": {"properties": {"tests": {"properties": {"passed": {"type": "null"}}}}}
-    }
-  ]
+  "if": {"properties": {"status": {"const": "needs_split"}}, "required": ["status"]},
+  "then": {"properties": {"subtasks_proposed": {"minItems": 1}}}
 }

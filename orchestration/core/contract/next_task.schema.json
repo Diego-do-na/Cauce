@@ -128,7 +128,7 @@
       "properties": {
         "owner": {"type": "string", "minLength": 1},
         "agent": {"type": ["string", "null"]},
-        "branch": {"type": "string", "pattern": "^task/"},
+        "branch": {"type": "string", "pattern": "^task/[A-Za-z0-9][A-Za-z0-9._-]*$"},
         "worktree": {"type": "string", "minLength": 1},
         "claimed_at": {"type": "string", "format": "date-time"}
       },
