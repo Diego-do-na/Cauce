@@ -1,0 +1,25 @@
+{
+  "task": {
+    "id": "T001",
+    "title": "Add a health check",
+    "description": "Return 'ok' from health() in src/api.py.",
+    "status": "todo",
+    "scope": [
+      "src/api.py"
+    ],
+    "depends_on": [],
+    "test_paths": []
+  },
+  "prompt_chars": 2073,
+  "prompt_tokens_approx": 518.25,
+  "script_invocations": 2,
+  "latency_ms": {
+    "claim_task.py": 497.684,
+    "finish_task.py": 1489.943
+  },
+  "tool_invocations": 2,
+  "tool_latency_ms": {
+    "next_task": 539.556,
+    "finish": 1501.818
+  }
+}
