@@ -60,7 +60,7 @@ include selected resources, and the MCP `library` tool selects by stack,
 kind and tags. Ingest proposals are not automatically trusted; the approved
 library flow installs resources into `library/`.
 
-`./orchestration/scripts/auto.sh` is an operator wrapper, not a new board:
+`./orchestration/cauce auto` is an operator wrapper, not a new board:
 it launches an independent loop per agent. The loop reclaims existing work,
 otherwise calls `claim_task.py`, runs the agent in its worktree, commits
 leftover changes, calls `finish_task.py`, and retries failures with the

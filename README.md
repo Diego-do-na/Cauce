@@ -52,12 +52,12 @@ approval flow.
 The unmanned mode is:
 
 ```bash
-./orchestration/scripts/auto.sh setup
-./orchestration/scripts/auto.sh start             # claude codex agy opencode
-./orchestration/scripts/auto.sh start claude codex
-./orchestration/scripts/auto.sh status
-./orchestration/scripts/auto.sh logs claude
-./orchestration/scripts/auto.sh stop
+./orchestration/cauce auto setup
+./orchestration/cauce auto start             # claude codex agy opencode
+./orchestration/cauce auto start claude codex
+./orchestration/cauce auto status
+./orchestration/cauce auto logs claude
+./orchestration/cauce auto stop
 ```
 
 `auto.sh` launches one loop per agent. A loop claims an eligible task, starts

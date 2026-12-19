@@ -28,9 +28,10 @@
 
 agents:
   claude:
-    cost: 4
+    cost: 5   # quota is scarce: the router sends it only what others fit worse
     strengths: [backend, debug, refactor, tests, data]
-    models: {light: haiku, standard: sonnet, heavy: opus}
+    # No opus in auto mode (saves quota): heavy tasks run on sonnet.
+    models: {light: haiku, standard: sonnet, heavy: sonnet}
 
   cursor-agent:
     cost: 2
@@ -54,7 +55,7 @@ agents:
   agy:
     cost: 3
     strengths: [frontend, infra, data]
-    models: {light: "", standard: gemini-3.8-flash-high, heavy: gemini-4-argon-high}
+    models: {light: "", standard: "", heavy: ""}   # agy rejects the old ids; empty = its default model
     effort: {light: low, standard: medium, heavy: high}
 
   # Codex CLI (OpenAI). Empty models = the CLI's own default (your ChatGPT plan).

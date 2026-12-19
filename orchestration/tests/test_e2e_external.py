@@ -36,6 +36,8 @@ def target(tmp_path):
     # Empty (not absent): common.py's load_dotenv never overrides an existing
     # variable, so a real webhook in orchestration/.env stays silent in tests.
     env.update(DISCORD_WEBHOOK_URL="", DISCORD_BOT_TOKEN="", CAUCE_ROUTER="router", CAUCE_NO_DOTENV="1")
+    # Same interpreter as the suite: a bare `pytest` is not on PATH under `.venv/bin/python -m pytest`.
+    env["CAUCE_TEST_CMD"] = f"{sys.executable} -m pytest"
     yield repo, env, board_dir
     import shutil
     shutil.rmtree(board_dir, ignore_errors=True)

@@ -21,20 +21,6 @@ Con MCP bastan dos llamadas para coordinar una tarea. No ejecutes los scripts de
    Elige `done` para integrar, `failed` para escalar, `blocked` para liberar o `needs_split` para proponer al menos una subtarea con `title` y `scope`.
    Comprueba `ok`. Si es falso, revisa `errors` u `output` y corrige el problema antes de reintentar.
 
-## Cauce v3: Cauce dentro de Cauce (léelo primero)
-
-Mientras se construye v3, en este repo `orchestration/` ES el producto. Las
-tareas de v3 (plan en `orchestration/v3/PLAN.md`) escriben código en
-`orchestration/core/`, `libs/` y `library/`, así que la regla de abajo
-("no product code under orchestration/") no aplica a esas tareas.
-
-- Si te asignó la tarea otra copia de Cauce (el orquestador), no corras
-  `claim_task.py`, `finish_task.py` ni `work.sh` aquí: el orquestador
-  reclama, prueba e integra por ti.
-- Trabaja solo en el `scope` de tu tarea, haz commits en tu rama y nunca
-  hagas `git push`.
-- Deja tu `.cauce-handoff.md` con su sección `## Lessons` al terminar.
-
 ## Repo layout
 
 TODO: describe the real layout once product code exists. The one rule that

@@ -43,12 +43,18 @@ TIMEOUT = int(os.environ.get("CAUCE_AUTO_TIMEOUT", "3600"))
 IDLE_SLEEP = int(os.environ.get("CAUCE_AUTO_IDLE", "60"))
 
 _stop = False
+_current: subprocess.Popen | None = None
 
 
 def _on_signal(signum, _frame):  # noqa: ANN001
     global _stop
     _stop = True
-    log(f"senal {signum}: termino la sesion actual y me detengo")
+    log(f"senal {signum}: detengo la sesion actual y salgo (la tarea queda reclamada)")
+    if _current and _current.poll() is None:
+        try:
+            os.killpg(_current.pid, signal.SIGTERM)
+        except OSError:
+            pass
 
 
 signal.signal(signal.SIGTERM, _on_signal)
@@ -70,6 +76,15 @@ def script(name: str, *args: str, check: bool = False, timeout: int = 600) -> su
 def git(worktree: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
     return subprocess.run([PY, str(SCRIPTS / "locked_git.py"), "-C", str(worktree), *args],
                           capture_output=True, text=True, timeout=timeout)
+
+
+def notify_mac(msg: str) -> None:
+    """Aviso de macOS (centro de notificaciones) cuando un agente termina o se detiene."""
+    import shutil
+    if shutil.which("osascript"):
+        safe = msg.replace('"', "'")
+        subprocess.run(["osascript", "-e", f'display notification "{safe}" with title "Cauce auto" sound name "Glass"'],
+                       capture_output=True, timeout=10)
 
 
 def allowed_for(task: dict, agent: str) -> bool:
@@ -122,7 +137,8 @@ def run_agent(task_id: str, wt: Path, attempt: int) -> int:
     argv, extra_env, s = build_headless_argv(AGENT, task, data, read_dotenv(), root=wt)
     if AGENT == "agy" and not s.get("headless"):
         log("aviso: agy no muestra flag headless (-p/--print) en su --help; se lanza con -i y puede quedarse esperando")
-    env = {**os.environ, **extra_env}
+    env = {**os.environ, **extra_env, "PWD": str(wt)}  # opencode lee $PWD, no el cwd real
+    env.pop("OLDPWD", None)
     session_log = LOG_DIR / f"{task_id}-{AGENT}-{attempt}.log"
     log(f"{task_id}: lanzo {argv[0]} (tier {s['tier']}, modelo {s['model'] or 'default'}) -> {session_log.name}")
     with open(session_log, "w") as fh:
@@ -134,6 +150,8 @@ def run_agent(task_id: str, wt: Path, attempt: int) -> int:
         except FileNotFoundError:
             log(f"'{argv[0]}' no esta en el PATH")
             return 127
+        global _current
+        _current = p
         try:
             return p.wait(timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -216,7 +234,15 @@ def main() -> None:
             tries[task_id] = tries.get(task_id, 0) + 1
         else:
             n = tries.get(task_id, 0) + 1
+            started = time.time()
             code = run_agent(task_id, wt, n)
+            if _stop:
+                return
+            if code != 0 and time.time() - started < 15:
+                tail = (LOG_DIR / f"{task_id}-{AGENT}-{n}.log").read_text(errors="replace")[-600:]
+                log(f"{task_id}: {AGENT} fallo al arrancar (codigo {code}). No cuento el intento y detengo "
+                    f"este agente; revisa el comando:\n{tail}")
+                return
             commit_leftovers(task_id, wt)
             if commits_ahead(wt) == 0:
                 log(f"{task_id}: la sesion termino (codigo {code}) sin cambios")
@@ -242,4 +268,12 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        left = [t["id"] for t in load_tasks().get("tasks", []) if t.get("status") != "done"]
+        mine = [t for t in remaining_for(AGENT)] if AGENT else []
+        if not mine:
+            notify_mac(f"{AGENT} termino. Pendientes en el tablero: {', '.join(left) or 'ninguna'}")
+        else:
+            notify_mac(f"{AGENT} se detuvo con {mine[0]['id']} pendiente: revisa logs/auto/{AGENT}.log")

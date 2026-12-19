@@ -134,6 +134,52 @@ def _opencode_config(dotenv: dict[str, str]) -> str:
     return json.dumps(cfg)
 
 
+def _codex_auto_flags() -> list[str]:
+    """Sandbox limited to the worktree and no approval prompts, spelled the way
+    THIS codex version accepts it (--full-auto was removed in newer releases)."""
+    import shutil
+    import subprocess
+    text = ""
+    if shutil.which("codex"):
+        try:
+            r = subprocess.run(["codex", "exec", "--help"], capture_output=True, text=True, timeout=20,
+                               stdin=subprocess.DEVNULL)
+            text = (r.stdout or "") + (r.stderr or "")
+        except (OSError, subprocess.TimeoutExpired):
+            text = ""
+    if "--full-auto" in text:
+        return ["--full-auto"]
+    flags: list[str] = []
+    if "--sandbox" in text:
+        flags += ["--sandbox", "workspace-write"]
+    else:
+        flags += ["-c", 'sandbox_mode="workspace-write"']
+    if "--ask-for-approval" in text:
+        flags += ["--ask-for-approval", "never"]
+    else:
+        flags += ["-c", 'approval_policy="never"']
+    return flags
+
+
+def _agy_settings(dotenv: dict[str, str], root: Any) -> str:
+    """Session-only settings.json for agy headless: it cannot prompt, so it needs
+    allow-rules. File tools are limited to the worktree; shell to a short list.
+    Override the whole JSON with CAUCE_AGY_SETTINGS (env or .env)."""
+    import json, os  # noqa: PLC0415,E401
+    custom = os.environ.get("CAUCE_AGY_SETTINGS") or dotenv.get("CAUCE_AGY_SETTINGS")
+    if custom:
+        return custom
+    wt = str(root) if root else "."
+    files = ("read_file", "write_file", "edit_file", "view_file", "list_dir", "grep_search", "find_by_name")
+    allow = [f"{t}({wt}/**)" for t in files] + [f"{t}({wt})" for t in files]
+    shell = ("git add", "git commit", "git status", "git diff", "git log", "python", "python3",
+             "pytest", "node", "npm", "ls", "cat", "grep", "mkdir", "mv", "cp", "sed")
+    allow += [f"run_command({c}*)" for c in shell]
+    deny = [f"run_command({c}*)" for c in ("git push", "rm", "sudo", "curl", "wget")]
+    deny += ["read_file(**/.env)", "read_file(**/.env.*)"]
+    return json.dumps({"permissions": {"allow": allow, "deny": deny}})
+
+
 def build_headless_argv(agent: str, task: dict[str, Any], data: dict[str, Any],
                         dotenv: dict[str, str] | None = None,
                         root: Any = None) -> tuple[list[str], dict[str, str], dict[str, str]]:
@@ -150,7 +196,7 @@ def build_headless_argv(agent: str, task: dict[str, Any], data: dict[str, Any],
         if model:
             argv += ["--model", model]
     elif agent == "codex":
-        argv = ["codex", "exec", "--full-auto"]
+        argv = ["codex", "exec", *_codex_auto_flags()]
         if model:
             argv += ["-m", model]
         if effort:
@@ -168,12 +214,25 @@ def build_headless_argv(agent: str, task: dict[str, Any], data: dict[str, Any],
         argv = ["agy"]
         if model:
             argv += ["--model", model]
-        if effort:
+        # agy rejects --effort for the current models ("not supported for model"),
+        # so it is opt-in: CAUCE_AGY_EFFORT=1 sends it.
+        if effort and (os.environ.get("CAUCE_AGY_EFFORT") or dotenv.get("CAUCE_AGY_EFFORT")):
             argv += ["--effort", effort]
         argv += ["--mode", mode]
+        argv += ["--settings", _agy_settings(dotenv, root)]
         flag = headless_flag("agy")
         argv += [flag, prompt] if flag else ["-i", prompt]
         settings["headless"] = flag or ""
+    elif agent == "copilot":
+        # Copilot CLI: allow only what a task needs inside the worktree; no push, no rm -rf.
+        argv = ["copilot", "-p", prompt, "--allow-tool", "write"]
+        for cmd in ("git add", "git commit", "git status", "git diff", "git log", "python", "python3",
+                    "pytest", "node", "npm", "ls", "cat", "grep", "mkdir", "mv", "cp", "sed"):
+            argv += ["--allow-tool", f"shell({cmd})"]
+        for cmd in ("git push", "rm", "sudo", "curl", "wget"):
+            argv += ["--deny-tool", f"shell({cmd})"]
+        if model:
+            argv += ["--model", model]
     else:
         from agent_caps import headless_flag  # noqa: PLC0415
         flag = headless_flag(agent) or "-p"

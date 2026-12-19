@@ -10,7 +10,9 @@
 #   doctor                    pre flight check
 # Work
 #   work [agent]              claim the best task for that agent and launch it (default: first enabled agent)
-#   auto [agent]              autopilot loop for one agent
+#   auto start [agent...]     auto mode: every agent works in parallel, no prompts, until the board is done
+#   auto status|logs|dash|stop|setup   progress | follow a log | web dashboard | stop (all or some agents) | prepare only
+#   auto <agent>              autopilot loop for one agent (interactive, old behaviour)
 #   fleet                     one autopilot per enabled agent (tmux on Linux, Terminal windows on macOS)
 #   finish <id>               tests, merge, handoff, done
 #   dash [port]               dashboard (default 8000)
@@ -58,7 +60,12 @@ case "$CMD" in
     ;;
   doctor)    exec "$S/doctor.sh" "$@" ;;
   work)      exec "$S/work.sh" "" "${1:-$(first_agent)}" ;;
-  auto|autopilot) exec "$S/autopilot.sh" "" "${1:-$(first_agent)}" ;;
+  auto)
+    case "${1:-}" in
+      start|status|logs|dash|stop|setup) exec "$S/auto.sh" "$@" ;;
+      *) exec "$S/autopilot.sh" "" "${1:-$(first_agent)}" ;;
+    esac ;;
+  autopilot) exec "$S/autopilot.sh" "" "${1:-$(first_agent)}" ;;
   fleet)     exec "$S/fleet.sh" "$@" ;;
   finish)    exec "$S/finish.sh" "$@" ;;
   dash|dashboard) PORT="${1:-${PORT:-8000}}" exec "$S/dashboard.sh" ;;
@@ -75,6 +82,6 @@ case "$CMD" in
   tokens)    py scripts/session.py tokens "$@" ;;
   explain)   py scripts/router.py explain "$@" ;;
   preview)   py scripts/router.py preview "$@" ;;
-  help|-h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//' ;;
+  help|-h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) echo "unknown command: $CMD (try: cauce help)" >&2; exit 1 ;;
 esac
